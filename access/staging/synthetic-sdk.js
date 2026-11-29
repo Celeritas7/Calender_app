@@ -1,0 +1,105 @@
+/* Synthetic loopback fixture only. No API key, external network, real login, or live writes. */
+(function(){
+ 'use strict';
+ if(!['127.0.0.1','localhost','[::1]'].includes(location.hostname))throw Error('N5B preview requires loopback.');
+ const A='10000000-0000-4000-8000-000000000002',B='10000000-0000-4000-8000-000000000003';
+ const DB='n5b-synthetic-server-v1',SESSION='n5b-synthetic-owner';
+ const clone=x=>JSON.parse(JSON.stringify(x)),same=(a,b)=>CalN5B.same(a,b),key=t=>JSON.stringify([t.doc,t.path,t.key]);
+ const session=()=>{const id=sessionStorage.getItem(SESSION);return [A,B].includes(id)?{user:{id,is_anonymous:false},access_token:'synthetic:'+id}:null;};
+ const store=()=>JSON.parse(localStorage.getItem(DB)||'{"seq":0,"rows":{},"receipts":{}}');
+ const persist=s=>localStorage.setItem(DB,JSON.stringify(s));
+ const callbacks=new Set();let offline=false,lost=false,malformed=false,delay=null,remoteDelay=null;
+ const calls=[];
+ const error=(code,message)=>({data:null,error:{code,message}});
+ const ok=data=>({data:clone(data),error:null});
+ const revision=n=>n.toString(16).padStart(32,'0');
+ const snap=(s,owner,t)=>{
+  const row=s.rows[owner]?.[key(t)]||null;
+  return {protocol:'calendar.shared.v1',owner,target:clone(t),revision:row?revision(row.seq):null,record:row?clone(row):null};
+ };
+ function mutate(s,owner,t,c){
+  s.rows[owner]??={};const old=s.rows[owner][key(t)]||null;
+  if(c.op==='remove'&&!old)throw Error('absent item');
+  const seq=++s.seq,row={user_id:owner,doc:t.doc,path:t.path,item_key:t.key,owner_app:t.app,updated_by:t.app,
+   value:c.op==='put'?clone(c.value):clone(old.value),seq,deleted_at:c.op==='remove'?'2026-11-29T00:00:00Z':null,updated_at:'2026-11-29T00:00:00Z'};
+  s.rows[owner][key(t)]=row;return snap(s,owner,t);
+ }
+ async function execute(name,args,headers,signal){
+  const owner=headers.Authorization?.replace('Bearer synthetic:','');calls.push({name,args:clone(args),owner:owner||null});
+  if(![A,B].includes(owner))return error('42501','synthetic account required');
+  if(signal?.aborted)throw Error('Synthetic request aborted');
+  if(offline)return error('NETWORK','Synthetic offline');
+  if(name==='ga_calendar_shared_read')return ok(snap(store(),owner,args.p_target));
+  if(name==='ga_calendar_shared_list'){
+   const s=store(),records=Object.values(s.rows[owner]||{}).filter(r=>r.doc==='calapp_sukkiri'&&r.path===args.p_path&&r.owner_app===args.p_app)
+    .map(r=>snap(s,owner,{doc:r.doc,app:r.owner_app,path:r.path,key:r.item_key})).sort((a,b)=>a.target.key.localeCompare(b.target.key));
+   return ok({protocol:'calendar.shared.v1',owner,app:args.p_app,path:args.p_path,records});
+  }
+  if(name!=='ga_calendar_shared_write')return error('42501','Synthetic RPC outside N5B');
+  const {p_target:t,p_change:c,p_expected_revision:rev,p_request_id:id}=args,s=store();
+  const current=snap(s,owner,t),receipt=s.receipts[owner+':'+id],envelope={protocol:'calendar.shared.v1',owner,target:t,request_id:id,expected_revision:rev,change:c};
+  let result;
+  if(receipt){
+   if(!same(receipt.envelope,envelope))return error('22023','original calendar request changed');
+   result={...envelope,status:'saved',replayed:true,applied_revision:receipt.applied_revision,applied_items:[],current};
+  }else if(rev!==current.revision)result={...envelope,status:'conflict',replayed:false,current};
+  else{
+   const after=mutate(s,owner,t,c);
+   s.receipts[owner+':'+id]={envelope:clone(envelope),applied_revision:after.revision};persist(s);
+   result={...envelope,status:'saved',replayed:false,applied_revision:after.revision,applied_items:[],current:after};
+  }
+  if(delay){const waiting=delay;delay=null;waiting.started();await waiting.promise;}
+  if(lost){lost=false;return error('NETWORK','Synthetic reply lost after commit');}
+  if(malformed){malformed=false;result={...result,request_id:'wrong'};}
+  return ok(result);
+ }
+ function builder(fn){
+  const headers={};let signal=null,single=false;
+  const b=new Proxy({},{
+   get(_,prop){
+    if(prop==='then')return (yes,no)=>Promise.resolve().then(()=>fn(headers,signal,single)).then(yes,no);
+    if(prop==='setHeader')return (k,v)=>{headers[k]=v;return b;};
+    if(prop==='abortSignal')return s=>{signal=s;return b;};
+    if(prop==='single'||prop==='maybeSingle')return ()=>{single=true;return b;};
+    return ()=>b;
+   }
+  });return b;
+ }
+ function changeOwner(id){
+  if(id!==null&&![A,B].includes(id))throw Error('Use a synthetic owner.');
+  if(id===null)sessionStorage.removeItem(SESSION);else sessionStorage.setItem(SESSION,id);
+  const s=session();for(const f of callbacks)f(s?'SIGNED_IN':'SIGNED_OUT',s);
+ }
+ window.CalN5BFixture={
+  A,B,signIn:changeOwner,signOut:()=>changeOwner(null),calls:()=>clone(calls),server:()=>clone(store()),
+  offline:v=>{offline=!!v;},loseNextReply:()=>{lost=true;},malformNextReply:()=>{malformed=true;},
+  holdNextWrite(){let release,started;const promise=new Promise(r=>release=r),begun=new Promise(r=>started=r);delay={promise,started};return {begun,release};},
+  holdNextRemote(){let release,started;const promise=new Promise(r=>release=r),begun=new Promise(r=>started=r);remoteDelay={promise,started};return {begun,release};},
+  legacy(owner,t,c){const s=store();const out=mutate(s,owner,t,c);persist(s);return out;},
+  remote(owner,rows){sessionStorage.setItem('n5b-remote:'+owner,JSON.stringify(rows));},
+ };
+ window.supabase={createClient(url,token){
+  if(url!=='http://127.0.0.1'||token!=='synthetic-n5b')throw Error('Nonfixture client refused.');
+  return {
+   from(table){return builder(async(headers,signal,single)=>{
+    if(table==='akatsuki_docs'){
+     const owner=headers.Authorization?.replace('Bearer synthetic:','');
+     if(![A,B].includes(owner))return error('42501','synthetic account required');
+     const rows=JSON.parse(sessionStorage.getItem('n5b-remote:'+owner)||'[]');
+     if(remoteDelay){const waiting=remoteDelay;remoteDelay=null;waiting.started();await waiting.promise;}
+     return ok(rows);
+    }
+    // Unrelated Calendar domains are stubbed, never written to any backend.
+    return ok(single?null:[]);
+   });},
+   rpc(name,args={}){return builder((h,s)=>execute(name,args,h,s));},
+   auth:{getSession:async()=>({data:{session:session()},error:null}),
+    onAuthStateChange(fn){callbacks.add(fn);return {data:{subscription:{unsubscribe(){callbacks.delete(fn);}}}};},
+    signOut:async()=>{changeOwner(null);return {error:null};},
+    signInWithPassword:async()=>error('42501','Use synthetic account buttons; never enter a real password.'),
+    signUp:async()=>error('42501','Hosted enrollment on hold.'),
+    signInWithOAuth:async()=>error('42501','Hosted authentication disabled in preview.')
+   }
+  };
+ }};
+})();

@@ -1,0 +1,90 @@
+# G0 N5B — Calendar shared caller preparation
+
+29 November 2026 JST. **Preparation only: hosted installation, activation
+and enrollment remain on hold; restoration deferred.** Commonplace #173/#175
+are merged. R1 exact head `9148a44f1675a81ac0e904523bedbeb050937350` passed
+108 isolated Supabase groups and seven normal GitHub checks. Its Vercel
+status was explicitly a deployment rate limit. The Calendar source at
+`bdfd80e296adc45e995422ebabedb22317b32012` matches the shared-writer
+inventory; separate birthday/rain draft #4 is untouched.
+
+Paired server: [candidate 27](https://github.com/Celeritas7/Commonplace/blob/5abad5ff32848dcc9fd2031a5dbcfc216f766fae/platform/operations/general-apps/27_calendar_shared_writers.sql).
+No changes to SQL, Commonplace, Excel, Roadmap or Sukkiri.
+
+## Copied actual caller
+
+`node access/prepare-calendar.mjs` checks pinned original Git blob
+fingerprints, then writes only ignored `access/.n5b-stage/`. It substitutes a
+loopback-only synthetic SDK, removes external scripts/fonts/API calls and
+live-worker registration, and patches the real Calendar settings, day editor,
+save/load and account/watch lifecycle. The copied adapter does not load
+the legacy SDK; shared legacy put/remove throw. Unrelated day.mark is not
+published by the preview and other app-domain cloud operations are stubbed.
+The deployed files, service worker and existing records/cache/queues remain
+unchanged. No real credentials are accepted.
+
+Calendar owns away, done, overrides, block, show, wm and individual digital
+cycles (exact sk_ + id). Actual user edits create drafts only for changed whole
+scalars or digital cycles, retaining optional fields. Local garbage stays
+local; Sukkiri home and garbage reads are not republished. No default,
+unseen key or omission from the inventory triggers a write or deletion.
+Mixed/malformed remote garbage retains fallback/last-good data; an empty
+grouped read is not proof of a deletion. N5C stays separate.
+
+## Review and recovery
+
+1. Owner-local state is `cal-n5b-v1:<owner>`; guest has a separate key. Original
+   unscoped calapp_sukkiri and akatsuki_seen_cal_v2 bytes are flagged and never
+   attributed to a signed-in owner.
+2. Explicitly review the current server record, including tombstones, before
+   applying its value to the actual controls. Each edit captures that original
+   version or an unreviewed marker. Unreviewed drafts require an explicit
+   comparison before preparation. A scalar replaces the WHOLE reviewed path;
+   no implicit merge, auto-rebase or fresh version at send.
+3. Prepare the stable UUID, exact target, expected revision and full change
+   durably, then explicitly send. Delete only an explicitly removed, reviewed
+   live digital cycle. Independent targets are not atomic as a batch.
+4. Pin the original owner's JWT on lazy SDK dispatch; abort old account
+   scopes/watchers. Web Locks serialize each owner's record across tabs;
+   stale views retain separate drafts. Quota, corrupt storage, missing locks
+   and changed bytes stop unsafe saves. Unsaved in-memory edits are visibly
+   available for retry/copy, but cannot be guaranteed after reload if storage
+   fails. No token is persisted.
+5. Check the exact server envelope/current snapshot and receipt. Lost or
+   malformed replies preserve the original UUID/payload. Show current
+   server data before explicit confirmation. Conflict permits keep-current
+   history or explicit reapplication with a new UUID and reviewed revision.
+   Ambiguous pending errors cannot be discarded or automatically rebased.
+6. Retain history, stop on capacity failure instead of pruning. A local-only
+   decision is permitted only before a request is prepared for sending.
+   A confirmed result updates the reviewed revision only if the displayed
+   local value matches and there is no newer draft for that target.
+
+The mock fixture tests the caller, not hosted authentication. Candidate 27
+establishes owner/path authorization, not independent app attestation. Legacy
+writers and privileged paths remain through N8/N9. Review real-device offline
+storage, legacy provenance, broader live app account lifecycle and deployed
+caller retirement before activation. Production stays legacy until separately
+authorized coordinated release. The synthetic preview intentionally requires
+explicit per-target review/send, not automatic background publication.
+
+## Acceptance
+
+`npm test` retains original Calendar tests; `node --test access/tests/*.test.cjs`
+covers changed values, exact receipts, conflict, tombstone, account isolation,
+wire bounds, quota, missing locks, changed bytes and two controllers. Build
+the preview and run `node access/tests/browser.mjs` with pinned Playwright:
+actual settings/day controls, reload, A-B-A, two real tabs and 360/1280 px
+layout, with all external requests blocked. `APP_ROOT=access/.n5b-stage npm run
+shots -- n5b` produces the existing five-theme synthetic guest screenshot
+set. CI retains screenshots for design review. Real physical-device and
+hosted acceptance remain separate. Do not merge automatically.
+
+### Final review hardening
+
+The controller now verifies that applying a reviewed snapshot changes only its
+exact target to the reviewed value, rather than trusting caller-supplied local
+view bytes. The copied garbage strip and shared-value input/title attributes
+encode text in the correct context; exact stored strings are unchanged. Tests
+exercise a mismatched view and literal markup/quote-bearing values in the
+actual copied controls. Production source is not edited.
