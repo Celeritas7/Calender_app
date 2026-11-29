@@ -5,9 +5,18 @@
  const unsavedByOwner=new Map(),drainingQueues=new WeakSet(),guestKey='cal-n5b-guest-view-v1';
  const clone=CalN5B.clone,same=CalN5B.same;
  const isActive=s=>stage===s&&(!s.writer||!s.writer.scope.signal.aborted);
+ function remoteSummary(s){
+  if(!s.writer||!s.remote?.details)return '';
+  const lines=CalN5RC.paths.map(path=>{
+   const d=s.remote.details[path];
+   return (path==='cycles'?'Home cycles':'Garbage')+': '+d.status+' ('+d.note+')';
+  });
+  if(s.remoteCollision)lines.push('Home cycle ID conflicts with a local digital routine; local view retained for reconciliation.');
+  return lines.join(' · ');
+ }
  function say(s,message){
   if(!isActive(s))return;
-  s.message=message;const host=document.getElementById('n5b-status');if(host){host.hidden=s.owner==='guest'||!s.owner;host.textContent=message;}
+  s.message=message;const host=document.getElementById('n5b-status');if(host){host.hidden=s.owner==='guest'||!s.owner;host.textContent=message+(remoteSummary(s)?' — '+remoteSummary(s):'');}
   renderRecovery();
  }
  function closeOldViews(){
@@ -16,7 +25,10 @@
  }
  function resetDisplay(s){
   sk=clone(s.local);
-  if(s.remote?.cycles)sk.cycles=sk.cycles.filter(c=>c.kind==='digital').concat(clone(s.remote.cycles));
+  const digital=sk.cycles.filter(c=>c.kind==='digital'),ids=new Set(digital.map(c=>c.id));
+  s.remoteCollision=Array.isArray(s.remote?.cycles)&&s.remote.cycles.some(c=>ids.has(c.id));
+  // null means no confirmed overlay; [] means explicit final deletion.
+  if(Array.isArray(s.remote?.cycles)&&!s.remoteCollision)sk.cycles=digital.concat(clone(s.remote.cycles));
   skGarbRemote=!!s.remote?.garbage;if(skGarbRemote)sk.garbage=clone(s.remote.garbage);
   skMigrate();s.display=clone(sk);skOccCache.from='';
  }
@@ -35,18 +47,31 @@
   if(pending)message='Unsaved Calendar changes for this account — retry storage or copy them before reloading.';
   else if(stored?.localDrafts?.length)message='Local garbage fallback drafts need review. No server write was sent.';
   stage={owner,writer,local:pending?clone(pending.after):stored?.view?clone(stored.view):skDefaults(),
-    reviews:pending?clone(pending.reviews):stored?.reviews||[],remote:null,display:null,
+    reviews:pending?clone(pending.reviews):stored?.reviews||[],remote:writer?calHub.cachedSukkiri():null,display:null,
     unsaved,inventory:[],draftReads:new Map(),results:new Map(),message};
   resetDisplay(stage);say(stage,message);
  }
  async function pull(){
   const s=stage;if(!s?.writer)return;
-  try{const remote=await calHub.pullSukkiri();if(isActive(s)&&remote)applyRemote(remote);}
-  catch(e){if(isActive(s))say(s,'Sukkiri rules unavailable or ambiguous; the local fallback was retained.');}
+  try{await calHub.pullSukkiri(remote=>{if(isActive(s)&&remote)applyRemote(remote);});}
+  catch(e){if(isActive(s))say(s,'Sukkiri read not confirmed; last confirmed data retained.');}
  }
  function applyRemote(remote){
   const s=stage;if(!s||!isActive(s)||!s.writer||!remote)return;
-  s.remote=clone(remote);resetDisplay(s);
+  // Read the current owner cache, not an aggregate captured before another
+  // path committed.
+  const next=calHub.cachedSukkiri()||remote;
+  if(s.remote&&same(s.remote,next))return;
+  const before=clone(sk),wasRemote=skGarbRemote;
+  s.remote=clone(next);resetDisplay(s);
+  if(!same(before,sk)||wasRemote!==skGarbRemote){
+   renderCal();
+   // Replace obsolete remote controls; local input handlers capture their
+   // changes synchronously before awaiting storage.
+   if(!document.getElementById('sk-ov')?.classList.contains('hidden'))renderSukkiriSettings();
+   if(typeof modalKey!=='undefined'&&modalKey!==null)renderModalSukkiri(modalKey);
+  }
+  say(s,s.message);
  }
  function applyLocalChanges(s){
   // Only a changed visible Calendar value becomes a draft. Remote home/garbage overlays
@@ -165,6 +190,8 @@
   if(!panel){panel=el('section',undefined,'msec n5b-panel');panel.id='n5b-recovery';modal.appendChild(panel);}
   panel.replaceChildren(el('h3','Calendar sync review'),el('p',s.message,'n5b-status'));
   if(!s.writer){panel.appendChild(el('p','Guest or signed-out preview. No shared requests are sent.'));return;}
+  const remoteInfo=el('p',remoteSummary(s),'n5b-status');remoteInfo.id='n5r-c-remote-status';panel.appendChild(remoteInfo);
+  action(panel,'Refresh Sukkiri schedules (read only)','refresh-sukkiri',()=>pull());
   let state;
   try{state=s.writer.state();}catch(e){panel.appendChild(el('p',e.message));return;}
   if(localStorage.getItem('calapp_sukkiri')!==null||localStorage.getItem('akatsuki_seen_cal_v2')!==null)

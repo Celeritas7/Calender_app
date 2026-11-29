@@ -134,3 +134,57 @@ one child, so multi-element review cards could omit evidence. Use multi-child
 snapshot/receipt/history cards in the same panel. Browser acceptance checks
 all three exact fallback arrays and the stored history are rendered, plus
 existing shared snapshot and receipt evidence; decision contracts are unchanged.
+
+### N5R-C — Explicit read states and durable offline continuity
+
+N5R-A #6 is merged at `38c22c0c1f7968d1f677ce7d55b9e76293d91fd4`.
+Commonplace #180 is merged at `f5d23fb08996b91da725ea3a08fc79ba0d25ccef`;
+the exact PR head `b2f0a9ae5faa22b5cf6ec5422bd427568f4f7f95` passed
+712 native tests, 176 browser tests and 112 real disposable Supabase groups.
+Use its [candidate 28 contract](https://github.com/Celeritas7/Commonplace/blob/f5d23fb08996b91da725ea3a08fc79ba0d25ccef/platform/acceptance/CALENDAR-COLLECTION-READ-READINESS.md).
+
+The prepared read path calls only ga_calendar_collection_read with consumer
+cal and path cycles or garbage. Each path verifies the envelope, owner/source,
+exact row targets, full metadata, unique ordered keys, structural status and
+safe sequence. Semantic validation preserves supported home IDs (including
+historical double-prefix keys), valid dates, kinds, integer intervals, schedule
+arrays, literal names/labels and safe display colors/icons. Malformed, mixed
+or unexpected data is held, not projected as deletion. The staged title
+attribute escapes quote-bearing remote names; read-only garbage shows its
+actual label. Local digital/home ID collisions are held for reconciliation.
+
+A separate `cal-n5r-c-v1:<owner>:<path>` slot retains the complete last
+confirmed collection and tombstones. Explicit final home deletion projects
+an empty home overlay; absent without evidence uses local fallback, whereas
+absence after a confirmed snapshot retains it. Valid live legacy null,
+empty/unscheduled garbage, or explicit garbage deletion permits the original
+local fallback, without copying the remote values into the editable journal.
+Compare retained row versions as well as max_seq/collection revision; a
+physical purge, a newly appearing older row, rollback or inconsistent
+equal-version response cannot silently remove/replace confirmed rows.
+Owner-scoped Web Locks serialize cache updates across tabs. Cache slots have
+a conservative 2.4 MB per-path bound; localStorage may refuse earlier.
+Corrupt, missing-in-session or quota-failed slots preserve original bytes
+and last-good in-memory evidence; a cold reload with no readable cache
+uses local fallback with a visible hold. No automatic pruning or recovery
+of unscoped legacy caches.
+
+Bind cache to original owner/session; scope epochs discard delayed replies,
+even across A-B-A. Poll each path independently, share only same-path
+in-flight reads, and render each completion without waiting for the other
+path. Boot does not block on remote transport. Account switches and reloads
+use only that owner's validated cache. Storage/focus/visibility refreshes
+read cache without adopting shared writer revisions. Remote status appears
+alongside draft status and settings can explicitly refresh read-only. Rebuild
+remote controls and open day section when effective data changes; the original
+local edits and N5R-A fallback proposals remain independently durable.
+No grouped-view or direct writer fallback; no service-worker change.
+
+Controller tests exercise exact state validation, last tombstone, legacy
+scalar conversion, malformed and stale reads, capacity/locks, owner isolation
+and independent refresh. Real copied-app browser acceptance includes offline
+reload, delayed A-B-A, independent valid garbage refresh during a held cycles
+read, explicit tombstone/fallback display, and no RPC writes or legacy reads
+from refresh. This is isolated preparation, not installed PWA/physical-device
+or hosted Auth acceptance. Candidate 28 is not installed on a hosted database.
+N5R-D1 and later correction phases remain separate.
