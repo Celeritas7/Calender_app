@@ -6,6 +6,9 @@
  const hash=x=>typeof x==='string'&&/^[0-9a-f]{32}$/.test(x);
  const obj=x=>!!x&&typeof x==='object'&&!Array.isArray(x);
  const bytes=s=>new TextEncoder().encode(s).length;
+ const rejectionCodes=['invalid_value','invalid_put','duplicate_cycle','not_live_item','legacy_reconciliation','invalid_operation'];
+ const exact=(v,keys)=>obj(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+ const timestamp=v=>typeof v==='string'&&Number.isFinite(Date.parse(v));
  function canonical(x,limit=32){
   function norm(v,d){
    if(d>limit)throw Error('Calendar data is too deeply nested.');
@@ -69,12 +72,32 @@
    throw Error('Calendar snapshot version was not confirmed.');
   return s;
  }
+ function checkRejection(r,owner,p,base){
+  // Candidate 29's terminal response is exact; an ordinary SQLSTATE or
+  // incomplete receipt cannot authorize discarding a possibly sent intent.
+  if(!exact(r,['protocol','owner','target','request_id','expected_revision','change','status','replayed','rejection_code','rejected_revision','current'])||
+   !rejectionCodes.includes(r.rejection_code)||r.rejected_revision!==p.expectedRevision||
+   !exact(r.current,['protocol','owner','target','revision','record']))
+   throw Error('Calendar rejection evidence was not confirmed.');
+  checkSnapshot(r.current,owner,p.target);
+  const row=r.current.record;
+  if(row!==null&&(!exact(row,['user_id','doc','path','item_key','owner_app','value','seq','updated_by','deleted_at','updated_at'])||
+    !(row.updated_by===null||typeof row.updated_by==='string')||!timestamp(row.updated_at)||
+    !(row.deleted_at===null||timestamp(row.deleted_at))))
+   throw Error('Calendar rejection current row was not confirmed.');
+  if(!base||!r.replayed&&r.current.revision!==p.expectedRevision||
+   r.current.revision===p.expectedRevision&&!same(r.current,base))
+   throw Error('Calendar rejection original revision was not confirmed.');
+  return r;
+ }
  function checkResult(r,owner,p,base){
   if(!obj(r)||r.protocol!==protocol||r.owner!==owner||r.request_id!==p.requestId||!same(r.target,p.target)||
    r.expected_revision!==p.expectedRevision||!same(r.change,p.change)||typeof r.replayed!=='boolean')throw Error('Calendar save identity was not confirmed.');
   checkSnapshot(r.current,owner,p.target);
+  if(r.status==='rejected')return checkRejection(r,owner,p,base);
+  if(Object.hasOwn(r,'rejection_code')||Object.hasOwn(r,'rejected_revision'))throw Error('Calendar save outcome was not confirmed.');
   if(r.status==='conflict'){
-   if(r.replayed||r.current.revision===p.expectedRevision||Object.hasOwn(r,'applied_revision'))throw Error('Calendar conflict was not confirmed.');
+   if(r.replayed||r.current.revision===p.expectedRevision||Object.hasOwn(r,'applied_revision')||Object.hasOwn(r,'applied_items'))throw Error('Calendar conflict was not confirmed.');
   }else if(r.status==='saved'){
    if(!hash(r.applied_revision)||!Array.isArray(r.applied_items)||r.applied_items.length||r.applied_revision===p.expectedRevision)throw Error('Calendar receipt was not confirmed.');
    if(!r.replayed&&(r.applied_revision!==r.current.revision||!r.current.record||r.current.record.updated_by!=='cal'||
@@ -155,10 +178,29 @@
    if(!Array.isArray(s.localDrafts)||!Array.isArray(s.localHistory)||
     s.drafts.length+s.history.length+s.localDrafts.length+s.localHistory.length>MAX)
     throw Error('Saved Calendar fallback history requires review.');
-   const seen=new Set(),pending=new Set(),reviews=new Set();
+   const seen=new Set(),pending=new Set(),reviews=new Set(),requests=new Set();
    for(const x of s.reviews){checkSnapshot(x,owner,x.target);const k=canonical(x.target);if(reviews.has(k))throw Error('Duplicate Calendar review.');reviews.add(k);}
-   for(const d of [...s.drafts,...s.history.map(h=>{if(!obj(h)||!['saved','kept-current','rebased','local-only'].includes(h.resolution))throw Error('Invalid Calendar history.');return h.draft;})]){
+   for(const d of [...s.drafts,...s.history.map(h=>{
+    if(!obj(h)||!['saved','kept-current','rebased','local-only','rejected-local-only','rejected-corrected'].includes(h.resolution))throw Error('Invalid Calendar history.');
+    return h.draft;
+   })]){
     draft(d);if(seen.has(d.id))throw Error('Duplicate Calendar draft.');seen.add(d.id);
+    if(d.intent){if(requests.has(d.intent.requestId))throw Error('Duplicate Calendar request.');requests.add(d.intent.requestId);}
+   }
+   const allDrafts=[...s.drafts,...s.history.map(h=>h.draft)];
+   for(const h of s.history){
+    if(h.resolution==='rejected-local-only'||h.resolution==='rejected-corrected'){
+     const corrected=h.resolution==='rejected-corrected';
+     if(!exact(h,corrected?['draft','resolution','rejection','correctedDraftId']:['draft','resolution','rejection'])||
+       !h.draft.intent||h.rejection?.status!=='rejected')
+      throw Error('Saved Calendar rejection history requires review.');
+     checkResult(h.rejection,owner,h.draft.intent,h.draft.base);
+     if(corrected){
+      const n=allDrafts.find(x=>x.id===h.correctedDraftId);
+      if(!n||n.id===h.draft.id||!same(n.target,h.draft.target)||same(n.change,h.draft.change))
+       throw Error('Saved Calendar corrected draft reference requires review.');
+     }
+    }else if(Object.hasOwn(h,'rejection')||Object.hasOwn(h,'correctedDraftId'))throw Error('Saved Calendar rejection history requires review.');
    }
    for(const d of [...s.localDrafts,...s.localHistory.map(h=>{
     if(!obj(h)||Object.keys(h).length!==3||!['applied','kept-current'].includes(h.resolution)||
@@ -211,8 +253,14 @@
    if(!same(represented,after))throw Error('Stale Calendar edit includes unreviewed local changes. Original edit retained.');
    return !same(before.garbage,after.garbage);
   }
-  function remembered(s,t){checkSnapshot(s,owner,t);const out=clone(s);reviewProofs.set(out,canonical(out));return out;}
-  function reviewed(s,t){scope.assert();if(reviewProofs.get(s)!==canonical(s))throw Error('Review the exact Calendar server value first.');checkSnapshot(s,owner,t);}
+  function remembered(s,t,prior){checkSnapshot(s,owner,t);const out=clone(s);reviewProofs.set(out,{encoded:canonical(out),raw:prior});return out;}
+  function reviewed(s,t,requiredRaw){
+   scope.assert();const proof=reviewProofs.get(s);
+   if(!proof||proof.encoded!==canonical(s))throw Error('Review the exact Calendar server value first.');
+   if(requiredRaw!==undefined&&proof.raw!==requiredRaw)throw Error('Review the current Calendar server value again after resolving the rejection or newer local work.');
+   checkSnapshot(s,owner,t);
+  }
+  function rejectionHistory(s,t){return s.history.some(h=>['rejected-local-only','rejected-corrected'].includes(h.resolution)&&same(h.draft.target,t));}
   function prepareIntent(s,d,b){
    if(d.intent||s.drafts.some(x=>x.id!==d.id&&x.intent&&same(x.target,d.target)))throw Error('Resolve the original pending request for this target first.');
    checkSnapshot(b,owner,d.target);checkChange(d.target,d.change,true);
@@ -286,13 +334,13 @@
 
     });
    },
-   async read(t){checkTarget(t);return remembered(await rpc('ga_calendar_shared_read',{p_target:clone(t)}),t);},
+   async read(t){checkTarget(t);const prior=raw();return remembered(await rpc('ga_calendar_shared_read',{p_target:clone(t)}),t,prior);},
    async list(){
     const results=[];for(const path of whole)results.push(await this.read(target(path)));
-    const r=await rpc('ga_calendar_shared_list',{p_app:'cal',p_path:'cycles'});
+    const prior=raw(),r=await rpc('ga_calendar_shared_list',{p_app:'cal',p_path:'cycles'});
     if(!obj(r)||r.protocol!==protocol||r.owner!==owner||r.app!=='cal'||r.path!=='cycles'||!Array.isArray(r.records))throw Error('Calendar inventory was not confirmed.');
     const seen=new Set();
-    for(const v of r.records){if(v?.target?.path!=='cycles'||seen.has(v?.target?.key)||v.record===null)throw Error('Invalid Calendar inventory.');seen.add(v.target.key);results.push(remembered(v,v.target));}
+    for(const v of r.records){if(v?.target?.path!=='cycles'||seen.has(v?.target?.key)||v.record===null)throw Error('Invalid Calendar inventory.');seen.add(v.target.key);results.push(remembered(v,v.target,prior));}
     return results;
    },
    applyReview(snapshot,before,after,reviews){
@@ -308,7 +356,9 @@
    prepare(id,explicitReview){
     return locked(async()=>{
      const previous=raw(),s=parse(previous),d=find(s,id);
-     let b=d.base;if(explicitReview!==undefined){reviewed(explicitReview,d.target);b=explicitReview;}
+     const fresh=rejectionHistory(s,d.target);
+     if(fresh&&explicitReview===undefined)throw Error('Review the current Calendar server value after the rejection before preparing this draft.');
+     let b=d.base;if(explicitReview!==undefined){reviewed(explicitReview,d.target,fresh?previous:undefined);b=explicitReview;}
      if(b===null)throw Error('Review the server value before preparing this unreviewed draft.');
      prepareIntent(s,d,b);save(s,previous);return clone(d);
     });
@@ -322,11 +372,29 @@
      const result=clone(checkResult(r,owner,p,d.base));resultProofs.set(result,{id,raw:previous,encoded:canonical(result)});return result;
     });
    },
-   resolve(id,result,action){
+   resolve(id,result,action,correctedId){
     return locked(async()=>{
      const previous=raw(),proof=resultProofs.get(result),s=parse(previous),d=find(s,id);
      if(!proof||proof.id!==id||proof.raw!==previous||proof.encoded!==canonical(result)||!d.intent)throw Error('Original displayed Calendar result required; retry the saved request.');
      checkResult(result,owner,d.intent,d.base);
+     if(result.status==='rejected'){
+      if(!['keep-rejected','correct-rejected'].includes(action))throw Error('Review the definitive Calendar rejection before closing.');
+      let corrected=null;
+      if(action==='correct-rejected'){
+       corrected=find(s,correctedId);
+       if(corrected.id===d.id||corrected.intent||!same(corrected.target,d.target)||same(corrected.change,d.change))
+        throw Error('Select a different, unprepared corrected Calendar draft for this target.');
+       checkChange(corrected.target,corrected.change,true);
+      }else if(correctedId!==undefined)throw Error('Unreviewed Calendar correction choice.');
+      // Preserve the entire exact server proof, not just a revision summary.
+      // A correction already captured by the normal editor remains untouched.
+      // No rejection result advances reviewed bases or changes the local view.
+      s.drafts=s.drafts.filter(x=>x.id!==d.id);
+      s.history.push({draft:clone(d),resolution:corrected?'rejected-corrected':'rejected-local-only',rejection:clone(result),
+       ...(corrected?{correctedDraftId:corrected.id}:{})});
+      save(s,previous,true);return clone(s);
+     }
+     if(correctedId!==undefined)throw Error('Unreviewed Calendar correction choice.');
      if(result.status==='saved'&&action==='confirm'){archive(s,d,'saved',result);}
      else if(result.status==='conflict'&&action==='keep'){archive(s,d,'kept-current',result);}
      else if(result.status==='conflict'&&action==='reapply'){

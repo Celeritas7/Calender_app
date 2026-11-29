@@ -275,6 +275,121 @@ try{
   assert.deepEqual(left.errors,[]);assert.deepEqual(other.errors,[]);assert.deepEqual(left.external,[]);assert.deepEqual(other.external,[]);
   console.log('PASS N5R-C explicit deletion, offline same-owner cache, independent path refresh, delayed account response, mixed/absence hold, garbage fallback, no writes');
  }finally{await remoteCtx.close();}
+ // N5R-F1: reproduce a bounded invalid interval through the actual settings
+ // input; a transport error is never enough to close the original intent.
+ const rejectCtx=await browser.newContext({serviceWorkers:'block'});
+ try{
+  const left=await pageFor(rejectCtx,360),x=left.page;
+  const initial=await x.evaluate(()=>{
+   const F=CalN5BFixture,C=CalN5B,cycles=skDefaults().cycles.filter(c=>c.kind==='digital');
+   localStorage.setItem('calapp_sukkiri','retained original legacy bytes');
+   for(const c of cycles)F.legacy(F.A,C.target('cycles','sk_'+c.id),{op:'put',value:c});
+   return cycles.map(c=>c.id);
+  });
+  const [firstId,secondId]=initial;
+  await x.evaluate(()=>CalN5BFixture.signIn(CalN5BFixture.A));await waitOwner(x,A);
+  await x.waitForFunction(()=>typeof calHubWatching==='function');await open(x);
+  await action(x,'inventory').click();await action(x,'apply-review','sk_'+firstId).waitFor();
+  await action(x,'apply-review','sk_'+firstId).click();
+  await x.waitForFunction(id=>calHub.writer.state().reviews.some(r=>r.target.key==='sk_'+id),firstId);
+  const interval=id=>x.locator('[data-ce="'+id+'"]');
+  const changeInterval=async(id,v)=>{await interval(id).fill(String(v));await interval(id).press('Tab');await x.waitForFunction(({id,v})=>calHub.writer.state().drafts.some(d=>d.change.value?.id===id&&d.change.value?.every===v),{id,v});};
+  await changeInterval(firstId,1.5);
+  let original=(await state(x)).drafts.find(d=>d.change.value?.id===firstId);
+  assert.ok(original.base);await action(x,'prepare',original.id).click();
+  await x.waitForFunction(id=>!!calHub.writer.state().drafts.find(d=>d.id===id)?.intent,original.id);
+  original=(await state(x)).drafts.find(d=>d.id===original.id);
+  const before=await x.evaluate(()=>CalN5BFixture.server());
+  await x.evaluate(()=>CalN5BFixture.failNextWrite('22023'));
+  await action(x,'send',original.id).click();
+  await x.waitForFunction(()=>document.getElementById('n5b-status').textContent.includes('not confirmed'));
+  assert.equal(await action(x,'keep-rejected',original.id).count(),0);
+  assert.deepEqual((await state(x)).drafts.find(d=>d.id===original.id),original);
+  assert.deepEqual(await x.evaluate(()=>CalN5BFixture.server()),before);
+  // The real rejection is recorded, but the reply is lost.
+  await x.evaluate(()=>CalN5BFixture.loseNextReply());await action(x,'send',original.id).click();
+  await x.waitForFunction(()=>Object.keys(CalN5BFixture.server().rejections).length===1);
+  await x.waitForFunction(()=>document.getElementById('n5b-status').textContent.includes('not confirmed'));
+  assert.equal(await action(x,'keep-rejected',original.id).count(),0);
+  const recorded=await x.evaluate(()=>CalN5BFixture.server());
+  assert.equal(recorded.seq,before.seq);assert.deepEqual(recorded.rows,before.rows);assert.deepEqual(recorded.receipts,before.receipts);
+  await x.reload({waitUntil:'load'});await waitOwner(x,A);await open(x);
+  assert.deepEqual((await state(x)).drafts.find(d=>d.id===original.id),original);
+  await action(x,'send',original.id).click();await action(x,'keep-rejected',original.id).waitFor();
+  let shown=(await x.locator('[data-draft-card="'+original.id+'"] pre').allTextContents()).map(JSON.parse).find(v=>v.status==='rejected');
+  assert.equal(shown.request_id,original.intent.requestId);assert.equal(shown.replayed,true);
+  assert.equal(shown.rejection_code,'invalid_value');assert.deepEqual(shown.change,original.change);
+  // Account changes discard in-memory proof but not its owner's pending work.
+  await x.evaluate(()=>CalN5BFixture.signIn(CalN5BFixture.B));await waitOwner(x,B);await open(x);
+  assert.equal((await state(x)).drafts.length,0);assert.equal(await action(x,'keep-rejected',original.id).count(),0);
+  await x.evaluate(()=>CalN5BFixture.signIn(CalN5BFixture.A));await waitOwner(x,A);await open(x);
+  assert.equal(await action(x,'keep-rejected',original.id).count(),0);
+  assert.deepEqual((await state(x)).drafts.find(d=>d.id===original.id),original);
+  await action(x,'send',original.id).click();await action(x,'keep-rejected',original.id).waitFor();
+  // Correct the actual Calendar interval, not the immutable pending request.
+  await changeInterval(firstId,9);
+  const corrected=(await state(x)).drafts.find(d=>d.change.value?.id===firstId&&d.change.value.every===9);
+  assert.equal(corrected.intent,null);
+  const correctionButton=()=>action(x,'correct-rejected',original.id).filter({hasText:'Archive rejection and retain this corrected draft'});
+  await correctionButton().click();
+  await x.waitForFunction(()=>document.getElementById('n5b-status').textContent.includes('Original displayed'));
+  assert.ok((await state(x)).drafts.some(d=>d.id===original.id));
+  // A changed server row must be shown as current data, never applied as
+  // a successful receipt for the rejected original.
+  await x.evaluate(id=>{
+   const F=CalN5BFixture,C=CalN5B,t=C.target('cycles','sk_'+id);
+   const v=Object.values(F.server().rows[F.A]).find(r=>r.item_key===t.key).value;
+   F.legacy(F.A,t,{op:'put',value:{...v,name:'Newer server cycle'}});
+  },firstId);
+  await action(x,'send',original.id).click();
+  await x.waitForFunction(id=>Array.from(document.querySelectorAll('[data-draft-card="'+id+'"] pre')).some(n=>n.textContent.includes('Newer server cycle')),original.id);
+  const journal=await state(x),sentCount=(await writes(x)).length;
+  shown=(await x.locator('[data-draft-card="'+original.id+'"] pre').allTextContents()).map(JSON.parse).find(v=>v.status==='rejected');
+  assert.equal(shown.replayed,true);assert.equal(shown.current.record.value.name,'Newer server cycle');
+  assert.equal(shown.rejected_revision,original.intent.expectedRevision);
+  await x.screenshot({path:path.join(out,'n5r-f1-rejection-mobile.png'),fullPage:true});
+  await correctionButton().click();
+  await x.waitForFunction(id=>!calHub.writer.state().drafts.some(d=>d.id===id),original.id);
+  const archived=await state(x);assert.deepEqual(archived.view,journal.view);assert.deepEqual(archived.reviews,journal.reviews);
+  assert.deepEqual(archived.drafts,[corrected]);assert.deepEqual(archived.history.at(-1),{draft:original,resolution:'rejected-corrected',rejection:shown,correctedDraftId:corrected.id});
+  assert.equal((await writes(x)).length,sentCount);assert.equal(await action(x,'prepare',corrected.id).count(),0);
+  await action(x,'review-draft',corrected.id).click();await action(x,'prepare-reviewed',corrected.id).waitFor();
+  await action(x,'prepare-reviewed',corrected.id).click();await x.waitForFunction(id=>!!calHub.writer.state().drafts.find(d=>d.id===id)?.intent,corrected.id);
+  const next=(await state(x)).drafts[0];
+  assert.notEqual(next.intent.requestId,original.intent.requestId);assert.equal(next.intent.expectedRevision,shown.current.revision);
+  assert.equal((await writes(x)).length,sentCount);
+  await action(x,'send',corrected.id).click();await action(x,'confirm',corrected.id).waitFor();
+  await action(x,'confirm',corrected.id).click();await count(x,0);
+  assert.equal(await x.evaluate(id=>Object.values(CalN5BFixture.server().rows[CalN5BFixture.A]).find(r=>r.item_key==='sk_'+id).value.every,firstId),9);
+  // Independent second rejection may be explicitly retained locally.
+  await changeInterval(secondId,2.5);
+  const local=(await state(x)).drafts.find(d=>d.change.value?.id===secondId);
+  await action(x,'review-draft',local.id).click();await action(x,'prepare-reviewed',local.id).waitFor();
+  await action(x,'prepare-reviewed',local.id).click();await x.waitForFunction(id=>!!calHub.writer.state().drafts.find(d=>d.id===id)?.intent,local.id);
+  await x.evaluate(()=>CalN5BFixture.malformNextReply());await action(x,'send',local.id).click();
+  await x.waitForFunction(()=>document.getElementById('n5b-status').textContent.includes('identity was not confirmed'));
+  assert.equal(await action(x,'keep-rejected',local.id).count(),0);
+  await action(x,'send',local.id).click();await action(x,'keep-rejected',local.id).waitFor();
+  const retainedView=(await state(x)).view;
+  await action(x,'keep-rejected',local.id).click();await count(x,0);
+  const final=await state(x);assert.deepEqual(final.view,retainedView);assert.equal(final.history.at(-1).resolution,'rejected-local-only');
+  assert.equal(final.history.at(-1).rejection.status,'rejected');
+  assert.deepEqual(final.history[0],archived.history[0]);
+  assert.equal(Object.keys(await x.evaluate(()=>CalN5BFixture.server().rejections)).length,2);
+  assert.equal(Object.keys(await x.evaluate(()=>CalN5BFixture.server().receipts)).length,1);
+  assert.equal(await x.evaluate(()=>localStorage.getItem('calapp_sukkiri')),'retained original legacy bytes');
+  const other=await pageFor(rejectCtx,1280),y=other.page;
+  await y.evaluate(()=>CalN5BFixture.signIn(CalN5BFixture.A));await waitOwner(y,A);await open(y);
+  assert.deepEqual(await state(y),final);
+  const history=y.locator('#n5b-recovery details').filter({hasText:'Retained draft history'});
+  await history.locator('summary').click();
+  assert.deepEqual(JSON.parse(await history.locator('pre').textContent()),final.history);
+  for(const page of [x,y])assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0);
+  await y.screenshot({path:path.join(out,'n5r-f1-rejection-history-desktop.png'),fullPage:true});
+  assert.deepEqual(left.errors,[]);assert.deepEqual(other.errors,[]);assert.deepEqual(left.external,[]);assert.deepEqual(other.external,[]);
+  console.log('PASS N5R-F1 actual interval correction, uncertain errors, exact rejected replay, account/reload, stale proof, explicit corrected draft and local-only archival');
+ }finally{await rejectCtx.close();}
+
 
 
 }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

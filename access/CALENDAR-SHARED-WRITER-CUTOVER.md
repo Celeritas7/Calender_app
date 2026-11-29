@@ -188,3 +188,69 @@ read, explicit tombstone/fallback display, and no RPC writes or legacy reads
 from refresh. This is isolated preparation, not installed PWA/physical-device
 or hosted Auth acceptance. Candidate 28 is not installed on a hosted database.
 N5R-D1 and later correction phases remain separate.
+
+### N5R-F1 — Recover exact definitive Calendar rejection
+
+Commonplace #185 is merged at `1be6b2cf90631e4bd76c9b8dba245de2e161a980`
+after 720 native tests, 196 browser tests and 116 real disposable Supabase
+integration groups on final head `b7456938f90dccb389fd51544a25eac9eb3db0a6`.
+Use its [candidate 29 contract](https://github.com/Celeritas7/Commonplace/blob/1be6b2cf90631e4bd76c9b8dba245de2e161a980/platform/acceptance/CALENDAR-REJECTION-EVIDENCE-READINESS.md).
+Calendar #7 (N5R-C) is merged at `aa295d62d1fcc4ce85370b885fdd6a417267d72e`.
+
+Review 1 found a prepared request with a fractional interval that could be
+definitively refused by SQL yet remain permanently pending. Candidate 29
+returns durable exact rejection evidence for authorized bounded requests
+refused before application DML. The prepared Calendar caller now validates
+the complete protocol, owner, target, request ID, expected revision, exact
+change, known rejection code, rejected revision, replay flag and complete
+current snapshot. A first refusal must match the captured original base;
+a replay may carry newer current data. Rejection may not carry applied
+fields; saved/conflict may not carry rejection evidence. Unknown or malformed
+responses, generic SQLSTATE (including 22023), timeout, authorization failure
+or missing reply remain unconfirmed. Preserve the original immutable intent
+and retry only that request. No direct rejection-table lookup.
+
+The original pending request is not automatically closed when a rejection
+is read. Show its full exact proof and current server value in the recovery
+panel. An explicit decision under the owner Web Lock and exact original
+journal/result proof can:
+- Keep local only and archive the rejection, or
+- Archive the rejection and retain a specifically displayed, different
+  unprepared same-target correction draft already captured by the normal
+  Calendar settings/day editor.
+
+Use the existing controls to edit the value and store the correction; retry
+the rejected UUID after edits so the displayed rejection proof matches the
+latest saved journal. No separate unsaved JSON editor or silent payload
+rewrite. The original draft, original UUID and complete server response are
+retained in history; a corrected selection also records its stable draft ID.
+The selected correction is not prepared, sent, or given a new revision by
+archival. If no correction exists, close locally and edit the normal controls
+later. Other drafts, local fallback proposals/history, local view, remote
+cache and reviewed bases are unchanged. No rejected result advances the
+reviewed revision even if its current row matches the displayed view.
+
+For any unprepared draft on a target with definitive rejection history,
+require an explicit fresh server review made against the current journal
+bytes; captured bases and reviews made before archival or another local
+change cannot prepare it. This conservative rule also covers later edits
+to that target. Preparation assigns a new UUID and requires explicit send.
+Existing saved/conflict behavior, local recovery and read-cache contracts
+remain unchanged. Journal capacity/quota errors refuse archival atomically
+without pruning the original request. New history entries validate the full
+rejection proof and linked correction; older valid v1 journals remain
+readable. Account epochs and exact result proof prevent A-B-A and cross-tab
+closure with a stale or copied result.
+
+Eight new controller regressions cover exact rejection, corrected and local-
+only history, malformed proof, generic errors/lost reply, stale/foreign
+correction choices, atomic storage refusal, post-archive fresh review, and
+account re-entry. Browser acceptance exercises the original interval control,
+uncertain error, lost rejection reply/reload, original request replay,
+explicit corrected draft, local-only archive, newer current evidence and
+rendered history. Synthetic fixture models candidate 29's exercised
+rejection cases; it is not actual PostgreSQL or hosted Auth acceptance.
+Existing original Calendar tests and N5B/N5R-A/N5R-C browser/cache tests
+remain mandatory. Full combined real caller/backend acceptance remains
+Review 1R; N5R-F2 Sukkiri, N5R-G1/G2 remain separate. No production files,
+service worker, hosted SQL or activation changes.
