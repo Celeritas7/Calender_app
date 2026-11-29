@@ -6,9 +6,9 @@
  const DB='n5b-synthetic-server-v1',SESSION='n5b-synthetic-owner';
  const clone=x=>JSON.parse(JSON.stringify(x)),same=(a,b)=>CalN5B.same(a,b),key=t=>JSON.stringify([t.doc,t.path,t.key]);
  const session=()=>{const id=sessionStorage.getItem(SESSION);return [A,B].includes(id)?{user:{id,is_anonymous:false},access_token:'synthetic:'+id}:null;};
- const store=()=>JSON.parse(localStorage.getItem(DB)||'{"seq":0,"rows":{},"receipts":{}}');
+ const store=()=>{const s=JSON.parse(localStorage.getItem(DB)||'{"seq":0,"rows":{},"receipts":{}}');s.rejections??={};return s;};
  const persist=s=>localStorage.setItem(DB,JSON.stringify(s));
- const callbacks=new Set();let offline=sessionStorage.getItem('n5r-c-offline')==='1',lost=false,malformed=false,delay=null,remoteDelay=null;
+ const callbacks=new Set();let offline=sessionStorage.getItem('n5r-c-offline')==='1',lost=false,malformed=false,delay=null,remoteDelay=null,writeError=null;
  const calls=[];
  const error=(code,message)=>({data:null,error:{code,message}});
  const ok=data=>({data:clone(data),error:null});
@@ -54,17 +54,31 @@
    return ok({protocol:'calendar.shared.v1',owner,app:args.p_app,path:args.p_path,records});
   }
   if(name!=='ga_calendar_shared_write')return error('42501','Synthetic RPC outside N5B');
+  if(writeError){const code=writeError;writeError=null;return error(code,'Synthetic uncertain write error');}
   const {p_target:t,p_change:c,p_expected_revision:rev,p_request_id:id}=args,s=store();
-  const current=snap(s,owner,t),receipt=s.receipts[owner+':'+id],envelope={protocol:'calendar.shared.v1',owner,target:t,request_id:id,expected_revision:rev,change:c};
+  const current=snap(s,owner,t),receipt=s.receipts[owner+':'+id],rejected=s.rejections[owner+':'+id],envelope={protocol:'calendar.shared.v1',owner,target:t,request_id:id,expected_revision:rev,change:c};
   let result;
   if(receipt){
    if(!same(receipt.envelope,envelope))return error('22023','original calendar request changed');
    result={...envelope,status:'saved',replayed:true,applied_revision:receipt.applied_revision,applied_items:[],current};
+  }else if(rejected){
+   if(!same(rejected.envelope,envelope))return error('22023','original calendar request changed');
+   result={...envelope,status:'rejected',replayed:true,rejection_code:rejected.reason,rejected_revision:rev,current};
   }else if(rev!==current.revision)result={...envelope,status:'conflict',replayed:false,current};
   else{
-   const after=mutate(s,owner,t,c);
-   s.receipts[owner+':'+id]={envelope:clone(envelope),applied_revision:after.revision};persist(s);
-   result={...envelope,status:'saved',replayed:false,applied_revision:after.revision,applied_items:[],current:after};
+   // Synthetic reproduction of the bounded candidate-29 cases exercised
+   // here; the actual SQL validation/security suite lives in Commonplace.
+   let reason=null;
+   if(c.op==='remove'&&(!current.record||current.record.deleted_at!==null))reason='not_live_item';
+   if(c.op==='put'&&t.path==='cycles'&&(!Number.isSafeInteger(c.value?.every)||c.value.every<1))reason='invalid_value';
+   if(reason){
+    s.rejections[owner+':'+id]={envelope:clone(envelope),reason};persist(s);
+    result={...envelope,status:'rejected',replayed:false,rejection_code:reason,rejected_revision:rev,current};
+   }else{
+    const after=mutate(s,owner,t,c);
+    s.receipts[owner+':'+id]={envelope:clone(envelope),applied_revision:after.revision};persist(s);
+    result={...envelope,status:'saved',replayed:false,applied_revision:after.revision,applied_items:[],current:after};
+   }
   }
   if(delay){const waiting=delay;delay=null;waiting.started();await waiting.promise;}
   if(lost){lost=false;return error('NETWORK','Synthetic reply lost after commit');}
@@ -90,7 +104,7 @@
  }
  window.CalN5BFixture={
   A,B,signIn:changeOwner,signOut:()=>changeOwner(null),calls:()=>clone(calls),server:()=>clone(store()),
-  offline:v=>{offline=!!v;if(offline)sessionStorage.setItem('n5r-c-offline','1');else sessionStorage.removeItem('n5r-c-offline');},loseNextReply:()=>{lost=true;},malformNextReply:()=>{malformed=true;},
+  offline:v=>{offline=!!v;if(offline)sessionStorage.setItem('n5r-c-offline','1');else sessionStorage.removeItem('n5r-c-offline');},loseNextReply:()=>{lost=true;},malformNextReply:()=>{malformed=true;},failNextWrite:code=>{writeError=code;},
   holdNextWrite(){let release,started;const promise=new Promise(r=>release=r),begun=new Promise(r=>started=r);delay={promise,started};return {begun,release};},
   holdNextRemote(path='cycles'){let release,started;const promise=new Promise(r=>release=r),begun=new Promise(r=>started=r);remoteDelay={path,promise,started};return {begun,release};},
   legacy(owner,t,c){const s=store();const out=mutate(s,owner,t,c);persist(s);return out;},

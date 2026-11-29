@@ -233,7 +233,9 @@
    if(d.base!==null)card.appendChild(el('p','Captured revision: '+(d.base.revision||'reviewed absence')));
    const show=s.draftReads.get(d.id),result=s.results.get(d.id);
    if(!d.intent){
-    if(d.base!==null)action(card,'Prepare captured revision','prepare',async()=>{await s.writer.prepare(d.id);say(s,'Original request stored. Send it explicitly.');},d.id);
+    const fresh=state.history.some(h=>['rejected-local-only','rejected-corrected'].includes(h.resolution)&&same(h.draft.target,d.target));
+    if(fresh)card.appendChild(el('p','After a definitive rejection, review the current server value again before preparing this draft.'));
+    if(d.base!==null&&!fresh)action(card,'Prepare captured revision','prepare',async()=>{await s.writer.prepare(d.id);say(s,'Original request stored. Send it explicitly.');},d.id);
     action(card,'Review current server value','review-draft',async()=>{const current=await s.writer.read(d.target);if(isActive(s)){s.draftReads.set(d.id,current);say(s,'Compare the server value and your draft.');}},d.id);
     if(show){card.appendChild(pre(show));action(card,'Prepare draft using this reviewed value','prepare-reviewed',async()=>{
       if(!confirm('Prepare this local draft against the displayed server revision?'))return;
@@ -241,14 +243,44 @@
      },d.id);}
     action(card,'Keep draft local only','local-only',async()=>{await s.writer.localOnly(d.id);say(s,'Original draft kept in local history. No write sent.');},d.id);
    }else{
-    action(card,'Send / retry original request','send',async()=>{const r=await s.writer.run(d.id);if(isActive(s)){s.results.set(d.id,r);say(s,r.status==='conflict'?'Server changed; review the displayed current value.':'Server receipt confirmed. Review current value before closing.');}},d.id);
+    action(card,'Send / retry original request','send',async()=>{
+     s.results.delete(d.id);
+     const r=await s.writer.run(d.id);
+     if(isActive(s)){
+      s.results.set(d.id,r);
+      say(s,r.status==='rejected'?'Definitive rejection confirmed. The original request cannot become saved. Review the evidence below.':
+       r.status==='conflict'?'Server changed; review the displayed current value.':'Server receipt confirmed. Review current value before closing.');
+     }
+    },d.id);
     if(result){
-     card.append(el('strong',result.status==='conflict'?'Conflict — current server value':'Saved receipt — current server value'),pre(result));
+     card.append(el('strong',result.status==='rejected'?'Definitive rejection — original request and current server value':
+      result.status==='conflict'?'Conflict — current server value':'Saved receipt — current server value'),pre(result));
      const resolve=async choice=>{const updated=await s.writer.resolve(d.id,result,choice);if(!isActive(s))return;
       s.results.delete(d.id);if(updated.view!==null&&same(updated.view,s.local))s.reviews=updated.reviews;
       say(s,choice==='reapply'?'Original draft archived; new reviewed request stored. Send explicitly.':'Original draft retained in history. Review server values to update the Calendar view.');};
      if(result.status==='saved')action(card,'Confirm displayed result','confirm',()=>resolve('confirm'),d.id);
-     else{
+     else if(result.status==='rejected'){
+      card.appendChild(el('p','The rejected request is retained until you close it explicitly. Edit the original Calendar controls to save a corrected draft, then retry the original request to refresh its exact rejection proof. Closing does not replace your local view or publish a correction.'));
+      const closeRejected=async(choice,correctedId)=>{
+       if(s.unsaved.length||drainingQueues.has(s.unsaved))throw Error('Store or copy unsaved changes before closing a rejected Calendar request.');
+       if(!confirm(choice==='correct-rejected'?'Archive this rejected request and retain the displayed corrected draft for a fresh server review? No corrected request is sent.':
+        'Archive this definitive rejection and keep local work? No new server request is sent.'))return;
+       await s.writer.resolve(d.id,result,choice,correctedId);
+       if(!isActive(s))return;
+       s.results.delete(d.id);s.draftReads.delete(d.id);
+       // Prior reads cannot prepare a correction; the controller also binds
+       // fresh proofs to journal bytes captured before the read.
+       for(const x of state.drafts)if(same(x.target,d.target))s.draftReads.delete(x.id);
+       say(s,choice==='correct-rejected'?'Exact rejection archived. Corrected draft retained; review the current server value before preparing a new request.':
+        'Exact rejection archived. Local work retained. Review server values or edit Calendar before making a new request.');
+      };
+      action(card,'Keep local only; archive definitive rejection','keep-rejected',()=>closeRejected('keep-rejected'),d.id);
+      for(const n of state.drafts.filter(x=>x.id!==d.id&&!x.intent&&same(x.target,d.target)&&!same(x.change,d.change))){
+       const choice=el('div',undefined,'n5b-item');choice.append(el('p','Corrected saved draft '+n.id),pre(n.change));
+       const b=action(choice,'Archive rejection and retain this corrected draft','correct-rejected',()=>closeRejected('correct-rejected',n.id),d.id);
+       b.dataset.correction=n.id;card.appendChild(choice);
+      }
+     }else{
       action(card,'Keep server value (retain draft history)','keep',()=>resolve('keep'),d.id);
       action(card,'Reapply draft with new request','reapply',async()=>{if(confirm('Reapply this draft against the displayed current server revision?'))await resolve('reapply');},d.id);
      }
