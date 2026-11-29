@@ -1,0 +1,12 @@
+/* Only loaded in the synthetic N5B preview. */
+#n5b-status{max-width:840px;margin:4px auto;padding:6px 12px;font-size:12px;overflow-wrap:anywhere;color:var(--txt2);text-align:center}
+.n5b-panel{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.n5b-panel h3,.n5b-panel h4{margin:8px 0}
+.n5b-panel .n5b-status{font-size:13px;color:var(--txt)}
+.n5b-item{border:1px solid var(--border);border-radius:8px;padding:10px;margin:8px 0;min-width:0}
+.n5b-value{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;max-height:220px;overflow:auto;font-size:11px;margin:6px 0;padding:6px;border:1px solid var(--border);border-radius:6px}
+.n5b-button{max-width:100%;white-space:normal;min-height:44px;margin:3px;padding:7px 10px;text-align:left}
+.n5b-panel textarea{max-width:100%;width:100%;min-height:100px;box-sizing:border-box}
+.n5b-signin{margin:6px 0;display:flex;flex-wrap:wrap;gap:6px;justify-content:center}
+.n5b-signin button{min-height:44px}
+@media print{#n5b-status,.n5b-panel{display:none}}

@@ -1,0 +1,35 @@
+name: Calendar N5B isolated acceptance
+on:
+  pull_request:
+    paths: ['access/**','js/**','index.html','css/**','sw.js','package.json','tests/**','tools/screenshots.js','.github/workflows/calendar-n5b.yml']
+  push:
+    branches: [main]
+    paths: ['access/**','js/**','index.html','css/**','sw.js','package.json','tests/**','tools/screenshots.js','.github/workflows/calendar-n5b.yml']
+permissions:
+  contents: read
+jobs:
+  calendar-n5b:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --ignore-scripts --no-package-lock --no-audit
+      - run: npm test
+      - run: node --test access/tests/*.test.cjs
+      - run: node access/prepare-calendar.mjs
+      - run: npx playwright install --with-deps chromium
+      - run: node access/tests/browser.mjs
+      - run: npm run shots -- n5b
+        env:
+          APP_ROOT: access/.n5b-stage
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: calendar-n5b-synthetic-design-review
+          path: |
+            tools/shots/n5b/
+            tools/shots/n5b-signed/
+          if-no-files-found: warn
