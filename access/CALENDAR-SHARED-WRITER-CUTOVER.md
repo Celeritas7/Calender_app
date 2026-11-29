@@ -109,7 +109,8 @@ retry/copy. There is no silent history pruning.
 
 The recovery panel shows the original, saved and proposed fallback. An
 explicit keep/apply decision is bound to the exact displayed journal bytes;
-a newer edit invalidates that review. Apply changes only the saved local
+a newer edit invalidates that review. Returning focus or explicitly refreshing
+reads the latest local comparison without publishing anything. Apply changes only the saved local
 garbage field, and the original proposal and prior saved value remain in
 local history. The current tab updates only that field, never adopting
 newer shared revisions for its stale view. Neither local review nor

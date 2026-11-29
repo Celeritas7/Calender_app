@@ -139,7 +139,14 @@ try{
   await x.locator('[data-gl="g1"]').fill('Newer saved fallback');
   await x.waitForFunction(()=>calHub.writer.state().view.garbage.find(g=>g.id==='g1').label==='Newer saved fallback');
   const latest=(await state(x));
-  await y.waitForFunction(id=>document.querySelector('[data-local-draft-card="'+id+'"]')?.textContent.includes('Newer saved fallback'),retained.id);
+  // Explicitly refresh the local comparison: a suspended tab need not
+  // deliver its storage event before the user returns to the review.
+  await y.bringToFront();
+  await open(y);
+  await action(y,'refresh-fallback').click();
+  const displayed=y.locator('[data-local-draft-card="'+retained.id+'"]');
+  assert.ok((await displayed.textContent()).includes('Newer saved fallback'));
+  assert.deepEqual((await state(y)).localDrafts,[retained]);
   await action(y,'apply-fallback',retained.id).click();
   await y.waitForFunction(()=>calHub.writer.state().localDrafts.length===0);
   const resolved=await state(y);assert.equal(resolved.view.show,false);

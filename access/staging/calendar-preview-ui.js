@@ -176,6 +176,7 @@
   }
   if(state.localDrafts.length){
    panel.appendChild(el('h4','Local garbage fallback drafts ('+state.localDrafts.length+')'));
+   action(panel,'Refresh saved local fallback review','refresh-fallback',async()=>{renderRecovery();});
    panel.appendChild(el('p','These are local-only edits from another view. Compare the original, currently saved, and proposed fallback before deciding. They never go to the server.'));
    for(const d of state.localDrafts){
     const card=el('div',undefined,'n5b-item');card.dataset.localDraftCard=d.id;
@@ -232,5 +233,8 @@
  }
  window.CalN5BUI={bind,pull,applyRemote,save,renderRecovery};
  window.addEventListener('storage',e=>{if(stage?.writer&&e.key===stage.writer.storageKey)renderRecovery();});
+ // Refresh the displayed comparison when returning to a suspended tab.
+ // Resolution still checks exact journal bytes under the owner lock.
+ window.addEventListener('focus',()=>{if(stage?.writer&&isActive(stage))renderRecovery();});
  window.addEventListener('beforeunload',e=>{if([...unsavedByOwner.values()].some(a=>a.length)){e.preventDefault();e.returnValue='';}});
 })();
