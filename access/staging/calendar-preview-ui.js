@@ -2,7 +2,7 @@
 (function(){
  'use strict';
  let stage=null;
- const unsavedByOwner=new Map(),guestKey='cal-n5b-guest-view-v1';
+ const unsavedByOwner=new Map(),drainingQueues=new WeakSet(),guestKey='cal-n5b-guest-view-v1';
  const clone=CalN5B.clone,same=CalN5B.same;
  const isActive=s=>stage===s&&(!s.writer||!s.writer.scope.signal.aborted);
  function say(s,message){
@@ -29,8 +29,14 @@
    else if(owner==='guest'){const raw=localStorage.getItem(guestKey);if(raw!==null)stored={view:JSON.parse(raw),reviews:[]};}
   }catch(e){message='Saved local bytes need review. No shared writes are enabled for them.';}
   const unsaved=unsavedByOwner.get(owner)||[];if(owner)unsavedByOwner.set(owner,unsaved);
-  stage={owner,writer,local:stored?.view?clone(stored.view):skDefaults(),reviews:stored?.reviews||[],remote:null,display:null,
-    unsaved,draining:false,inventory:[],draftReads:new Map(),results:new Map(),message};
+  // Preserve the same owner's not-yet-stored view across A-B-A transitions.
+  // Its captured revisions remain original; never adopt the next owner's work.
+  const pending=writer?unsaved.at(-1):null;
+  if(pending)message='Unsaved Calendar changes for this account — retry storage or copy them before reloading.';
+  else if(stored?.localDrafts?.length)message='Local garbage fallback drafts need review. No server write was sent.';
+  stage={owner,writer,local:pending?clone(pending.after):stored?.view?clone(stored.view):skDefaults(),
+    reviews:pending?clone(pending.reviews):stored?.reviews||[],remote:null,display:null,
+    unsaved,inventory:[],draftReads:new Map(),results:new Map(),message};
   resetDisplay(stage);say(stage,message);
  }
  async function pull(){
@@ -58,16 +64,28 @@
   return next;
  }
  async function drain(s){
-  if(s.draining||!isActive(s)||!s.writer)return;
-  s.draining=true;
+  if(!isActive(s)||!s.writer)return;
+  // A-B-A may rebind the same owner while its old drain is waiting for a
+  // lock. Share the single-flight guard with the queue, not the UI instance.
+  if(drainingQueues.has(s.unsaved))return;
+  drainingQueues.add(s.unsaved);
   try{
    while(s.unsaved.length&&isActive(s)){
     const item=s.unsaved[0];const result=await s.writer.capture(item.before,item.after,item.reviews);
+    // Only acknowledge the exact queue head once its changed fields have
+    // a durable view or separate draft representation.
+    if(s.unsaved[0]!==item||!result.viewSaved&&(
+       result.drafts!==CalN5B.changes(item.before,item.after).length||
+       result.localDrafts!==Number(!same(item.before.garbage,item.after.garbage))||
+       result.drafts+result.localDrafts===0))
+     throw Error('Calendar edit retention was not confirmed. Original edit retained.');
     s.unsaved.shift();
-    if(isActive(s))say(s,result.viewSaved?'Local Calendar changes retained; review drafts before sending.':'Another tab changed the saved view. Your separate drafts were retained; review before sending.');
+    if(isActive(s))say(s,result.viewSaved?'Local Calendar changes retained; review drafts before sending.':
+      result.localDrafts?'Another tab changed the saved view. Your local garbage fallback draft was retained; review it below.':
+      'Another tab changed the saved view. Your separate drafts were retained; review before sending.');
    }
   }catch(e){if(isActive(s))say(s,'Draft not stored: '+e.message+' Keep this page open; retry or copy unsaved data.');}
-  finally{s.draining=false;if(isActive(s))renderRecovery();}
+  finally{drainingQueues.delete(s.unsaved);if(stage?.unsaved===s.unsaved&&isActive(stage))renderRecovery();}
  }
  async function save(){
   const s=stage;if(!s||!isActive(s))return;
@@ -93,7 +111,7 @@
   return Object.values(v).every(x=>path==='overrides'?['due','before','after','skip'].includes(x):typeof x==='boolean');
  }
  async function apply(s,snapshot){
-  if(s.unsaved.length||s.draining)throw Error('Store or copy unsaved changes before applying a reviewed value.');
+  if(s.unsaved.length||drainingQueues.has(s.unsaved))throw Error('Store or copy unsaved changes before applying a reviewed value.');
   const before=clone(s.local),next=clone(before),t=snapshot.target,r=snapshot.record;
   if(t.path==='cycles'){
    next.cycles=next.cycles.filter(c=>c.kind!=='digital'||'sk_'+c.id!==t.key);
@@ -112,6 +130,22 @@
   s.local=next;s.reviews=reviews;resetDisplay(s);renderCal();
   if(!document.getElementById('sk-ov')?.classList.contains('hidden'))renderSukkiriSettings();
   say(s,'Reviewed server value applied locally. No write was sent.');
+ }
+ async function resolveFallback(s,review,choice){
+  if(s.unsaved.length||drainingQueues.has(s.unsaved))throw Error('Store or copy unsaved changes before deciding on the local fallback.');
+  const before=clone(s.local);
+  const updated=await s.writer.resolveLocal(review,choice);
+  if(!isActive(s))return;
+  if(!same(s.local,before)||s.unsaved.length||drainingQueues.has(s.unsaved)){
+   say(s,'Fallback decision stored; a newer edit is still visible. Reload the saved view after storing or copying unsaved changes.');
+   return;
+  }
+  // Update only the fallback. The rest of this tab may be a stale view
+  // containing its own shared drafts. Never adopt a newer shared revision.
+  s.local.garbage=clone(updated.view.garbage);resetDisplay(s);renderCal();
+  if(!document.getElementById('sk-ov')?.classList.contains('hidden'))renderSukkiriSettings();
+  say(s,choice==='apply'?'Reviewed garbage fallback applied on this device. Both versions retained in local history. No server write sent.':
+   'Kept the saved garbage fallback; original proposal retained in local history. No server write sent.');
  }
  function el(tag,txt,cls){const n=document.createElement(tag);if(txt!==undefined)n.textContent=txt;if(cls)n.className=cls;return n;}
  function pre(value){return el('pre',JSON.stringify(value,null,2),'n5b-value');}
@@ -140,15 +174,35 @@
    const text=el('textarea');text.readOnly=true;text.value=JSON.stringify(s.unsaved,null,2);text.setAttribute('aria-label','Copy unsaved Calendar data');panel.appendChild(text);
    action(panel,'Retry local storage','retry-storage',()=>drain(s));
   }
+  if(state.localDrafts.length){
+   panel.appendChild(el('h4','Local garbage fallback drafts ('+state.localDrafts.length+')'));
+   action(panel,'Refresh saved local fallback review','refresh-fallback',async()=>{renderRecovery();});
+   panel.appendChild(el('p','These are local-only edits from another view. Compare the original, currently saved, and proposed fallback before deciding. They never go to the server.'));
+   for(const d of state.localDrafts){
+    const card=el('div',undefined,'n5b-item');card.dataset.localDraftCard=d.id;
+    try{
+     const review=s.writer.reviewLocal(d.id);
+     card.append(el('strong','Original fallback when edited'),pre(review.draft.before),
+      el('strong','Currently saved fallback'),pre(review.current),
+      el('strong','Proposed local fallback'),pre(review.draft.after));
+     action(card,'Apply proposed fallback locally','apply-fallback',async()=>{
+      if(confirm('Replace only the displayed saved local garbage fallback with this proposal? Both versions will remain in history.'))await resolveFallback(s,review,'apply');
+     },d.id);
+     action(card,'Keep saved fallback; retain proposal','keep-fallback',()=>resolveFallback(s,review,'keep'),d.id);
+    }catch(e){card.appendChild(el('p','Local fallback review changed. Reopen settings to review the latest value.'));}
+    panel.appendChild(card);
+   }
+  }
+  if(state.localHistory.length){const history=el('details');history.append(el('summary','Retained fallback history ('+state.localHistory.length+')'),pre(state.localHistory));panel.appendChild(history);}
   action(panel,'Review server values','inventory',async()=>{const list=await s.writer.list();if(isActive(s)){s.inventory=list;say(s,'Review the exact values before using them.');}});
   for(const snapshot of s.inventory){
-   const card=el('div',undefined,'n5b-item');card.appendChild(el('strong',snapshot.target.path+(snapshot.target.key?' / '+snapshot.target.key:'')),pre(snapshot));
+   const card=el('div',undefined,'n5b-item');card.append(el('strong',snapshot.target.path+(snapshot.target.key?' / '+snapshot.target.key:'')),pre(snapshot));
    action(card,'Use reviewed value locally','apply-review',()=>apply(s,snapshot),snapshot.target.key||snapshot.target.path);panel.appendChild(card);
   }
   panel.appendChild(el('h4','Saved drafts ('+state.drafts.length+')'));
   for(const d of state.drafts){
    const card=el('div',undefined,'n5b-item');card.dataset.draftCard=d.id;
-   card.appendChild(el('strong',d.target.path+(d.target.key?' / '+d.target.key:'')+(d.intent?' — original request pending':' — local draft')),pre(d.change));
+   card.append(el('strong',d.target.path+(d.target.key?' / '+d.target.key:'')+(d.intent?' — original request pending':' — local draft')),pre(d.change));
    if(d.base!==null)card.appendChild(el('p','Captured revision: '+(d.base.revision||'reviewed absence')));
    const show=s.draftReads.get(d.id),result=s.results.get(d.id);
    if(!d.intent){
@@ -162,7 +216,7 @@
    }else{
     action(card,'Send / retry original request','send',async()=>{const r=await s.writer.run(d.id);if(isActive(s)){s.results.set(d.id,r);say(s,r.status==='conflict'?'Server changed; review the displayed current value.':'Server receipt confirmed. Review current value before closing.');}},d.id);
     if(result){
-     card.appendChild(el('strong',result.status==='conflict'?'Conflict — current server value':'Saved receipt — current server value'),pre(result));
+     card.append(el('strong',result.status==='conflict'?'Conflict — current server value':'Saved receipt — current server value'),pre(result));
      const resolve=async choice=>{const updated=await s.writer.resolve(d.id,result,choice);if(!isActive(s))return;
       s.results.delete(d.id);if(updated.view!==null&&same(updated.view,s.local))s.reviews=updated.reviews;
       say(s,choice==='reapply'?'Original draft archived; new reviewed request stored. Send explicitly.':'Original draft retained in history. Review server values to update the Calendar view.');};
@@ -175,9 +229,12 @@
    }
    panel.appendChild(card);
   }
-  if(state.history.length){const history=el('details');history.appendChild(el('summary','Retained draft history ('+state.history.length+')'),pre(state.history));panel.appendChild(history);}
+  if(state.history.length){const history=el('details');history.append(el('summary','Retained draft history ('+state.history.length+')'),pre(state.history));panel.appendChild(history);}
  }
  window.CalN5BUI={bind,pull,applyRemote,save,renderRecovery};
  window.addEventListener('storage',e=>{if(stage?.writer&&e.key===stage.writer.storageKey)renderRecovery();});
+ // Refresh the displayed comparison when returning to a suspended tab.
+ // Resolution still checks exact journal bytes under the owner lock.
+ window.addEventListener('focus',()=>{if(stage?.writer&&isActive(stage))renderRecovery();});
  window.addEventListener('beforeunload',e=>{if([...unsavedByOwner.values()].some(a=>a.length)){e.preventDefault();e.returnValue='';}});
 })();

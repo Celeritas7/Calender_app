@@ -49,7 +49,7 @@ async function draft(w,before,after,reviews=[]){const result=await w.capture(bef
 async function prepare(w,d){const review=await w.read(d.target);return w.prepare(d.id,review);}
 test('N5B explicit changes only; no defaults, home cycles, garbage or unscoped data upload',async()=>{
  const f=fixture(),w=f.writer(),v=defaults();f.s.setItem('calapp_sukkiri','legacy raw');f.s.setItem('akatsuki_seen_cal_v2','legacy cache');
- assert.deepEqual(await w.capture(v,v,[]),{viewSaved:true,drafts:0});
+ assert.deepEqual(await w.capture(v,v,[]),{viewSaved:true,drafts:0,localDrafts:0});
  const local={...v,cycles:[...v.cycles,{id:'home',kind:'home'}],garbage:[]};assert.equal((await w.capture(v,local,[])).drafts,0);
  const next={...local,show:false,cycles:[{...cycle,name:'Edited'}]};assert.equal((await w.capture(local,next,[])).drafts,2);
  const drafts=w.state().drafts;assert.deepEqual(drafts.map(d=>d.target.path),['show','cycles']);assert.deepEqual(drafts[1].change.value.extra,{preserve:true});
@@ -157,4 +157,109 @@ test('N5B a reviewed revision cannot bless a mismatched local value or unrelated
  await assert.rejects(()=>w.applyReview(absent,exact,exact,reviews),/does not match/);
  const noCycle={...exact,cycles:[]};await w.applyReview(absent,exact,noCycle,reviews);
  assert.deepEqual(w.state().view,noCycle);assert.equal(f.server.receipts.size,0);
+});
+
+test('N5R-A stale local-only garbage edit survives reload without changing newer shared view or legacy bytes',async()=>{
+ const f=fixture(),a=f.writer(),b=f.writer(),v=defaults();
+ // An original v1 owner slot without the new optional journal fields.
+ const raw=C.canonical({version:1,owner:A,view:v,reviews:[],drafts:[],history:[]});
+ f.s.setItem(a.storageKey,raw);f.s.setItem('calapp_sukkiri','legacy original');
+ assert.deepEqual(b.state().localDrafts,[]);assert.equal(f.s.getItem(a.storageKey),raw);
+ const newer={...v,show:false};
+ await a.capture(v,newer,[]);
+ const proposal=[{id:'g1',days:[3,6],label:'日本語'}, {id:'new',days:[]}];
+ const res=await b.capture(v,{...v,garbage:proposal},[]);
+ assert.deepEqual(res,{viewSaved:false,drafts:0,localDrafts:1});
+ const reload=f.writer(),saved=reload.state(),local=saved.localDrafts[0];
+ assert.deepEqual(saved.view,newer);assert.equal(saved.drafts.length,1);assert.equal(local.owner,A);
+ assert.deepEqual(local.before,v.garbage);assert.deepEqual(local.after,proposal);
+ assert.equal(f.s.getItem('calapp_sukkiri'),'legacy original');
+ const review=reload.reviewLocal(local.id);assert.deepEqual(review.current,v.garbage);
+ const out=await reload.resolveLocal(review,'apply');
+ assert.deepEqual(out.view,{...newer,garbage:proposal});assert.deepEqual(out.reviews,saved.reviews);
+ assert.deepEqual(out.drafts,saved.drafts);assert.deepEqual(out.history,saved.history);
+ assert.deepEqual(out.localDrafts,[]);assert.deepEqual(out.localHistory,[{draft:local,resolution:'applied',previous:v.garbage}]);
+ assert.deepEqual(f.writer().state(),out);assert.equal(f.server.calls.length,0);
+});
+test('N5R-A mixed stale edits retain both the captured server revision and the exact local fallback proposal',async()=>{
+ const f=fixture(),a=f.writer(),b=f.writer(),v=defaults();
+ f.server.mutate(A,T,put(['2026-11-28']));
+ const review=await a.read(T),base={...v,away:['2026-11-28']};
+ const bases=await a.applyReview(review,v,base,[]);
+ const first=await a.capture(base,{...base,show:false},bases);assert.equal(first.viewSaved,true);
+ const proposed={...base,away:['2026-12-01'],garbage:[]};
+ assert.deepEqual(await b.capture(base,proposed,bases),{viewSaved:false,drafts:1,localDrafts:1});
+ const s=b.state(),shared=s.drafts.find(d=>d.target.path==='away'),local=s.localDrafts[0];
+ assert.deepEqual(shared.base,review);assert.deepEqual(shared.change,put(proposed.away));
+ assert.deepEqual(local.after,[]);assert.deepEqual(local.before,base.garbage);
+ const p=await b.prepare(shared.id);const before=b.state(),r=b.reviewLocal(local.id);
+ const out=await b.resolveLocal(r,'keep');
+ assert.deepEqual(out.view,before.view);assert.deepEqual(out.reviews,before.reviews);
+ assert.deepEqual(out.drafts,before.drafts);assert.deepEqual(out.drafts.find(d=>d.id===shared.id).intent,p.intent);
+ assert.deepEqual(out.localHistory[0],{draft:local,resolution:'kept-current',previous:base.garbage});
+ assert.equal(f.server.calls.filter(x=>x.name==='ga_calendar_shared_write').length,0);
+});
+test('N5R-A review cannot overwrite a newer fallback, use a copied proof, or lose a second queued proposal',async()=>{
+ const f=fixture(),a=f.writer(),b=f.writer(),v=defaults(),newer={...v,show:false};
+ await a.capture(v,newer,[]);
+ const p1={...v,garbage:[{id:'g1',days:[2]}]},p2={...p1,garbage:[{id:'g1',days:[2,4]}]};
+ await b.capture(v,p1,[]);await b.capture(p1,p2,[]);
+ let s=b.state();assert.equal(s.localDrafts.length,2);
+ const [one,two]=s.localDrafts;assert.deepEqual(two.before,p1.garbage);assert.deepEqual(two.after,p2.garbage);
+ const stale=b.reviewLocal(one.id),winner={...newer,garbage:[{id:'g1',days:[5]}]};
+ await a.capture(newer,winner,[]);
+ const bytes=f.s.getItem(a.storageKey);
+ await assert.rejects(()=>b.resolveLocal(stale,'apply'),/Review the latest/);
+ const fresh=b.reviewLocal(one.id);assert.deepEqual(fresh.current,winner.garbage);
+ await assert.rejects(()=>b.resolveLocal(C.clone(fresh),'keep'),/Review the latest/);
+ const tampered=b.reviewLocal(one.id);tampered.current=[];await assert.rejects(()=>b.resolveLocal(tampered,'apply'),/Review the latest/);
+ assert.equal(f.s.getItem(a.storageKey),bytes);
+ s=await b.resolveLocal(fresh,'apply');assert.deepEqual(s.view,{...winner,garbage:p1.garbage});
+ assert.deepEqual(s.localHistory[0].previous,winner.garbage);assert.deepEqual(s.localDrafts,[two]);
+ const next=b.reviewLocal(two.id);assert.deepEqual(next.current,p1.garbage);
+ s=await b.resolveLocal(next,'keep');assert.deepEqual(s.view.garbage,p1.garbage);
+ assert.equal(s.localHistory.length,2);assert.deepEqual(s.localHistory[1].draft,two);
+ assert.equal(f.server.calls.length,0);
+});
+test('N5R-A storage, unknown local changes and malformed journals fail closed; no partial shared capture',async()=>{
+ const f=fixture(),a=f.writer(),b=f.writer(),v=defaults(),newer={...v,show:false};
+ await a.capture(v,newer,[]);const raw=f.s.getItem(a.storageKey),proposal={...v,wm:false,garbage:[]};
+ f.s.fail=true;await assert.rejects(()=>b.capture(v,proposal,[]),/quota/);f.s.fail=false;
+ assert.equal(f.s.getItem(a.storageKey),raw);
+ const noLocks=f.writer(f.accounts.scope(),{});await assert.rejects(()=>noLocks.capture(v,proposal,[]),/Web Locks/);
+ await assert.rejects(()=>b.capture(v,{...proposal,cycles:[...v.cycles,{id:'home',kind:'home'}]},[]),/unreviewed local changes/);
+ assert.equal(f.s.getItem(a.storageKey),raw);
+ await b.capture(v,proposal,[]);
+ const s=b.state(),id=s.localDrafts[0].id,proof=b.reviewLocal(id),pending=f.s.getItem(a.storageKey);
+ f.s.fail=true;await assert.rejects(()=>b.resolveLocal(proof,'apply'),/quota/);f.s.fail=false;
+ assert.equal(f.s.getItem(a.storageKey),pending);
+ const corrupt=C.clone(s);delete corrupt.localHistory;f.s.setItem(a.storageKey,C.canonical(corrupt));
+ const malformed=f.s.getItem(a.storageKey);
+ assert.throws(()=>b.state(),/fallback history/);await assert.rejects(()=>b.capture(v,proposal,[]),/fallback history/);
+ assert.equal(f.s.getItem(a.storageKey),malformed);
+ f.s.setItem(a.storageKey,pending);assert.equal(b.state().localDrafts.length,1);assert.equal(f.server.calls.length,0);
+});
+test('N5R-A account isolation and A-B-A do not transfer or reuse an old fallback review',async()=>{
+ const f=fixture(),a=f.writer(),v=defaults();await a.capture(v,{...v,show:false},[]);
+ await a.capture(v,{...v,garbage:[]},[]);const saved=a.state(),d=saved.localDrafts[0],review=a.reviewLocal(d.id);
+ f.bind(B);const b=f.writer();assert.deepEqual(b.state().localDrafts,[]);assert.deepEqual(b.state().localHistory,[]);
+ assert.throws(()=>b.reviewLocal(d.id),/changed or is already archived/);
+ await assert.rejects(()=>b.resolveLocal(review,'apply'),/Review the latest/);
+ f.bind(A);const back=f.writer();assert.deepEqual(back.state(),saved);
+ await assert.rejects(()=>a.resolveLocal(review,'apply'),/account changed/);
+ await assert.rejects(()=>back.resolveLocal(review,'apply'),/Review the latest/);
+ const out=await back.resolveLocal(back.reviewLocal(d.id),'apply');
+ assert.deepEqual(out.view.garbage,[]);assert.equal(out.localHistory.length,1);
+ assert.equal(f.server.calls.length,0);
+});
+test('N5R-A combined history cap refuses a new local-only proposal without pruning shared or local records',async()=>{
+ const f=fixture(),w=f.writer(),v=defaults(),newer={...v,show:false};await w.capture(v,newer,[]);
+ const raw=w.state();
+ raw.localDrafts=Array.from({length:239},(_,i)=>({id:randomUUID(),owner:A,path:'garbage',before:v.garbage,after:[{id:'g1',days:[i%7],label:String(i)}]}));
+ f.s.setItem(w.storageKey,C.canonical(raw));const before=f.s.getItem(w.storageKey);
+ await assert.rejects(()=>w.capture(v,{...v,garbage:[]},[]),/fallback history/);
+ assert.equal(f.s.getItem(w.storageKey),before);
+ const resolved=await w.resolveLocal(w.reviewLocal(raw.localDrafts[0].id),'keep');
+ assert.equal(resolved.localDrafts.length,238);assert.equal(resolved.localHistory.length,1);assert.deepEqual(resolved.drafts,raw.drafts);
+ assert.equal(f.server.calls.length,0);
 });
