@@ -182,7 +182,7 @@
     const card=el('div',undefined,'n5b-item');card.dataset.localDraftCard=d.id;
     try{
      const review=s.writer.reviewLocal(d.id);
-     card.appendChild(el('strong','Original fallback when edited'),pre(review.draft.before),
+     card.append(el('strong','Original fallback when edited'),pre(review.draft.before),
       el('strong','Currently saved fallback'),pre(review.current),
       el('strong','Proposed local fallback'),pre(review.draft.after));
      action(card,'Apply proposed fallback locally','apply-fallback',async()=>{
@@ -193,16 +193,16 @@
     panel.appendChild(card);
    }
   }
-  if(state.localHistory.length){const history=el('details');history.appendChild(el('summary','Retained fallback history ('+state.localHistory.length+')'),pre(state.localHistory));panel.appendChild(history);}
+  if(state.localHistory.length){const history=el('details');history.append(el('summary','Retained fallback history ('+state.localHistory.length+')'),pre(state.localHistory));panel.appendChild(history);}
   action(panel,'Review server values','inventory',async()=>{const list=await s.writer.list();if(isActive(s)){s.inventory=list;say(s,'Review the exact values before using them.');}});
   for(const snapshot of s.inventory){
-   const card=el('div',undefined,'n5b-item');card.appendChild(el('strong',snapshot.target.path+(snapshot.target.key?' / '+snapshot.target.key:'')),pre(snapshot));
+   const card=el('div',undefined,'n5b-item');card.append(el('strong',snapshot.target.path+(snapshot.target.key?' / '+snapshot.target.key:'')),pre(snapshot));
    action(card,'Use reviewed value locally','apply-review',()=>apply(s,snapshot),snapshot.target.key||snapshot.target.path);panel.appendChild(card);
   }
   panel.appendChild(el('h4','Saved drafts ('+state.drafts.length+')'));
   for(const d of state.drafts){
    const card=el('div',undefined,'n5b-item');card.dataset.draftCard=d.id;
-   card.appendChild(el('strong',d.target.path+(d.target.key?' / '+d.target.key:'')+(d.intent?' — original request pending':' — local draft')),pre(d.change));
+   card.append(el('strong',d.target.path+(d.target.key?' / '+d.target.key:'')+(d.intent?' — original request pending':' — local draft')),pre(d.change));
    if(d.base!==null)card.appendChild(el('p','Captured revision: '+(d.base.revision||'reviewed absence')));
    const show=s.draftReads.get(d.id),result=s.results.get(d.id);
    if(!d.intent){
@@ -216,7 +216,7 @@
    }else{
     action(card,'Send / retry original request','send',async()=>{const r=await s.writer.run(d.id);if(isActive(s)){s.results.set(d.id,r);say(s,r.status==='conflict'?'Server changed; review the displayed current value.':'Server receipt confirmed. Review current value before closing.');}},d.id);
     if(result){
-     card.appendChild(el('strong',result.status==='conflict'?'Conflict — current server value':'Saved receipt — current server value'),pre(result));
+     card.append(el('strong',result.status==='conflict'?'Conflict — current server value':'Saved receipt — current server value'),pre(result));
      const resolve=async choice=>{const updated=await s.writer.resolve(d.id,result,choice);if(!isActive(s))return;
       s.results.delete(d.id);if(updated.view!==null&&same(updated.view,s.local))s.reviews=updated.reviews;
       say(s,choice==='reapply'?'Original draft archived; new reviewed request stored. Send explicitly.':'Original draft retained in history. Review server values to update the Calendar view.');};
@@ -229,7 +229,7 @@
    }
    panel.appendChild(card);
   }
-  if(state.history.length){const history=el('details');history.appendChild(el('summary','Retained draft history ('+state.history.length+')'),pre(state.history));panel.appendChild(history);}
+  if(state.history.length){const history=el('details');history.append(el('summary','Retained draft history ('+state.history.length+')'),pre(state.history));panel.appendChild(history);}
  }
  window.CalN5BUI={bind,pull,applyRemote,save,renderRecovery};
  window.addEventListener('storage',e=>{if(stage?.writer&&e.key===stage.writer.storageKey)renderRecovery();});

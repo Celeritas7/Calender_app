@@ -127,3 +127,10 @@ actual garbage input in two tabs, retains the proposal across account switch
 and reload, and explicitly applies or keeps local values without any RPC
 write. Normal Calendar regressions and screenshot checks remain mandatory.
 No original production sources or hosted data are changed.
+
+The browser rerun exposed a DOM insertion error: `appendChild` accepts only
+one child, so multi-element review cards could omit evidence. Use multi-child
+`append` for the local comparison and history and the existing shared
+snapshot/receipt/history cards in the same panel. Browser acceptance checks
+all three exact fallback arrays and the stored history are rendered, plus
+existing shared snapshot and receipt evidence; decision contracts are unchanged.

@@ -46,6 +46,9 @@ try{
  assert.equal(await p.locator('#n5b-injected').count(),0);
  assert.equal(await p.locator('.sk-wm[id="n5b-injected"]').count(),0);
  await open(p);await action(p,'inventory').click();await action(p,'apply-review','show').waitFor();
+ // The real DOM must contain the evidence the user is asked to review.
+ const sharedCard=action(p,'apply-review','show').locator('..');
+ assert.ok((await sharedCard.locator('pre').textContent()).includes('"revision"'));
  await action(p,'apply-review','show').click();await p.waitForFunction(()=>calHub.writer.state().reviews.some(r=>r.target.path==='show'));
  await p.locator('#sk-show').uncheck();await count(p,1);
  let d=(await state(p)).drafts[0];assert.equal(d.target.path,'show');assert.equal(d.change.value,false);assert.ok(d.base.revision);
@@ -58,6 +61,9 @@ try{
  await p.reload({waitUntil:'load'});await waitOwner(p,A);await open(p);
  d=(await state(p)).drafts[0];assert.deepEqual(d.intent,original);
  await action(p,'send',d.id).click();await action(p,'confirm',d.id).waitFor();
+ const sharedProof=p.locator('[data-draft-card="'+d.id+'"] pre');
+ const shownProof=await sharedProof.allTextContents();
+ assert.ok(shownProof.some(v=>v.includes(original.requestId)&&v.includes('"current"')));
  assert.equal((await writes(p))[0].args.p_request_id,original.requestId);
  await action(p,'confirm',d.id).click();await count(p,0);
  assert.equal((await state(p)).history[0].resolution,'saved');
@@ -145,7 +151,9 @@ try{
   await open(y);
   await action(y,'refresh-fallback').click();
   const displayed=y.locator('[data-local-draft-card="'+retained.id+'"]');
-  assert.ok((await displayed.textContent()).includes('Newer saved fallback'));
+  const comparison=await displayed.locator('pre').allTextContents();
+  assert.deepEqual(comparison.map(v=>JSON.parse(v)),[retained.before,latest.view.garbage,retained.after],
+    'Original, current and proposed fallback must all be rendered before a decision');
   assert.deepEqual((await state(y)).localDrafts,[retained]);
   await action(y,'apply-fallback',retained.id).click();
   await y.waitForFunction(()=>calHub.writer.state().localDrafts.length===0);
@@ -154,6 +162,8 @@ try{
   assert.deepEqual(resolved.view.garbage,retained.after);
   assert.deepEqual(resolved.localHistory[0],{draft:retained,resolution:'applied',previous:latest.view.garbage});
   await y.waitForFunction(()=>document.querySelector('[data-gl="g1"]')?.value==='Stale local garbage 日本語');
+  const localHistory=y.locator('#n5b-recovery details').filter({hasText:'Retained fallback history'});
+  assert.deepEqual(JSON.parse(await localHistory.locator('pre').textContent()),resolved.localHistory);
   // The left tab still displays its previous fallback. Its explicit change is
   // retained as a new local-only draft; keeping saved data does not discard it.
   await x.locator('[data-gl="g1"]').fill('Another stale proposal');
