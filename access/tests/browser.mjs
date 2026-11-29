@@ -109,4 +109,57 @@ try{
  }
  assert.deepEqual(errors,[]);assert.deepEqual(other.errors,[]);assert.deepEqual(external,[]);assert.deepEqual(other.external,[]);
  await ctx.close();console.log('PASS N5B actual settings/day controls, lost reply reload, A-B-A, two real tabs, 360/1280 px, zero page errors or external requests');
+ // N5R-A: real local garbage editor in two same-owner tabs without a remote
+ // garbage overlay. This is the exact path the Review 1 failure lost.
+ const localCtx=await browser.newContext({serviceWorkers:'block'});
+ try{
+  const left=await pageFor(localCtx,1280),right=await pageFor(localCtx,360),x=left.page,y=right.page;
+  for(const pg of [x,y]){
+   await pg.evaluate(()=>CalN5BFixture.signIn(CalN5BFixture.A));await waitOwner(pg,A);
+   await pg.waitForFunction(()=>typeof calHubWatching==='function'&&!skGarbRemote);
+   await open(pg);
+  }
+  const initial=await y.evaluate(()=>JSON.parse(JSON.stringify(sk.garbage)));
+  const originalLabel=initial.find(g=>g.id==='g1').label;
+  await x.locator('#sk-show').uncheck();await x.waitForFunction(()=>calHub.writer.state().view?.show===false);
+  await y.locator('[data-gl="g1"]').fill('Stale local garbage 日本語');
+  await y.waitForFunction(()=>calHub.writer.state().localDrafts.length===1);
+  const retained=(await state(y)).localDrafts[0];
+  await y.waitForFunction(()=>document.getElementById('n5b-status').textContent.includes('fallback draft was retained'));
+  assert.deepEqual(retained.before,initial);assert.equal(retained.after.find(g=>g.id==='g1').label,'Stale local garbage 日本語');
+  assert.equal((await state(x)).view.show,false);assert.deepEqual((await state(x)).view.garbage,initial);
+  assert.equal((await state(y)).drafts.length,1);
+  await y.evaluate(()=>CalN5BFixture.signIn(CalN5BFixture.B));await waitOwner(y,B);await open(y);
+  assert.deepEqual((await state(y)).localDrafts,[]);assert.equal((await y.locator('#n5b-recovery').textContent()).includes('Stale local garbage 日本語'),false);
+  await y.evaluate(()=>CalN5BFixture.signIn(CalN5BFixture.A));await waitOwner(y,A);
+  await y.reload({waitUntil:'load'});await waitOwner(y,A);await y.waitForFunction(()=>typeof calHubWatching==='function'&&!skGarbRemote);await open(y);
+  assert.deepEqual((await state(y)).localDrafts,[retained]);
+  assert.equal(await y.locator('[data-gl="g1"]').inputValue(),originalLabel);
+  // A newer fallback is committed while the older proposal remains stored.
+  await x.locator('[data-gl="g1"]').fill('Newer saved fallback');
+  await x.waitForFunction(()=>calHub.writer.state().view.garbage.find(g=>g.id==='g1').label==='Newer saved fallback');
+  const latest=(await state(x));
+  await y.waitForFunction(id=>document.querySelector('[data-local-draft-card="'+id+'"]')?.textContent.includes('Newer saved fallback'),retained.id);
+  await action(y,'apply-fallback',retained.id).click();
+  await y.waitForFunction(()=>calHub.writer.state().localDrafts.length===0);
+  const resolved=await state(y);assert.equal(resolved.view.show,false);
+  assert.deepEqual(resolved.drafts,latest.drafts);assert.deepEqual(resolved.reviews,latest.reviews);
+  assert.deepEqual(resolved.view.garbage,retained.after);
+  assert.deepEqual(resolved.localHistory[0],{draft:retained,resolution:'applied',previous:latest.view.garbage});
+  await y.waitForFunction(()=>document.querySelector('[data-gl="g1"]')?.value==='Stale local garbage 日本語');
+  // The left tab still displays its previous fallback. Its explicit change is
+  // retained as a new local-only draft; keeping saved data does not discard it.
+  await x.locator('[data-gl="g1"]').fill('Another stale proposal');
+  await x.waitForFunction(()=>calHub.writer.state().localDrafts.length===1);
+  const second=(await state(x)).localDrafts[0];
+  await action(x,'keep-fallback',second.id).click();await x.waitForFunction(()=>calHub.writer.state().localDrafts.length===0);
+  const kept=await state(x);assert.deepEqual(kept.view.garbage,retained.after);
+  assert.equal(kept.localHistory[1].resolution,'kept-current');assert.deepEqual(kept.localHistory[1].draft,second);
+  assert.equal((await writes(x)).length+(await writes(y)).length,0);
+  for(const page of [x,y])assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0);
+  await y.screenshot({path:path.join(out,'n5r-a-local-fallback.png'),fullPage:true});
+  assert.deepEqual(left.errors,[]);assert.deepEqual(right.errors,[]);assert.deepEqual(left.external,[]);assert.deepEqual(right.external,[]);
+  console.log('PASS N5R-A real fallback controls: stale local-only edit, account isolation, reload, newer fallback review, keep/apply history, zero server writes');
+ }finally{await localCtx.close();}
+
 }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

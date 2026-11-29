@@ -122,8 +122,8 @@
  }
  const SOFT=1200000,HARD=1500000,MAX=240;
  function createWriter({scope,client,storage,locks,newId=()=>crypto.randomUUID()}){
-  const owner=scope.owner,key='cal-n5b-v1:'+owner,reviewProofs=new WeakMap(),resultProofs=new WeakMap();
-  const init=()=>({version:1,owner,view:null,reviews:[],drafts:[],history:[]});
+  const owner=scope.owner,key='cal-n5b-v1:'+owner,reviewProofs=new WeakMap(),resultProofs=new WeakMap(),localProofs=new WeakMap();
+  const init=()=>({version:1,owner,view:null,reviews:[],drafts:[],history:[],localDrafts:[],localHistory:[]});
   function draft(d){
    if(!obj(d)||!uuid(d.id)||d.owner!==owner)throw Error('Saved Calendar draft requires review.');
    checkChange(d.target,d.change);if(d.base!==null)checkSnapshot(d.base,owner,d.target);
@@ -133,6 +133,14 @@
      throw Error('Saved Calendar request requires review.');
    }
   }
+  // Only Calendar's editable local garbage fallback has a local resolution
+  // contract. Preserve it independently of server drafts/revisions.
+  function localDraft(d){
+   if(!obj(d)||Object.keys(d).length!==5||d.owner!==owner||!uuid(d.id)||d.path!=='garbage'||
+    !Array.isArray(d.before)||!Array.isArray(d.after)||same(d.before,d.after))
+    throw Error('Saved Calendar fallback draft requires review.');
+   canonical(d);
+  }
   function parse(raw){
    if(raw===null)return init();
    if(bytes(raw)>HARD)throw Error('Saved Calendar history exceeds the recovery limit; original bytes retained.');
@@ -140,11 +148,28 @@
    if(!obj(s)||s.version!==1||s.owner!==owner||!(s.view===null||obj(s.view))||
     !Array.isArray(s.reviews)||!Array.isArray(s.drafts)||!Array.isArray(s.history)||s.drafts.length+s.history.length>MAX)
     throw Error('Saved Calendar history requires review.');
+   // Existing v1 slots have neither field. Do not silently normalize a
+   // partially present or malformed journal; retain those original bytes.
+   if(!Object.hasOwn(s,'localDrafts')&&!Object.hasOwn(s,'localHistory')){
+    s.localDrafts=[];s.localHistory=[];
+   }
+   if(!Array.isArray(s.localDrafts)||!Array.isArray(s.localHistory)||
+    s.drafts.length+s.history.length+s.localDrafts.length+s.localHistory.length>MAX)
+    throw Error('Saved Calendar fallback history requires review.');
    const seen=new Set(),pending=new Set(),reviews=new Set();
    for(const x of s.reviews){checkSnapshot(x,owner,x.target);const k=canonical(x.target);if(reviews.has(k))throw Error('Duplicate Calendar review.');reviews.add(k);}
    for(const d of [...s.drafts,...s.history.map(h=>{if(!obj(h)||!['saved','kept-current','rebased','local-only'].includes(h.resolution))throw Error('Invalid Calendar history.');return h.draft;})]){
     draft(d);if(seen.has(d.id))throw Error('Duplicate Calendar draft.');seen.add(d.id);
    }
+   for(const d of [...s.localDrafts,...s.localHistory.map(h=>{
+    if(!obj(h)||Object.keys(h).length!==3||!['applied','kept-current'].includes(h.resolution)||
+      !Array.isArray(h.previous))throw Error('Saved Calendar fallback history requires review.');
+    return h.draft;
+   })]){
+    localDraft(d);if(seen.has(d.id))throw Error('Duplicate Calendar draft.');seen.add(d.id);
+   }
+   if(s.localDrafts.length&&(s.view===null||!Array.isArray(s.view.garbage)))
+    throw Error('Saved Calendar fallback has no current local view.');
    for(const d of s.drafts)if(d.intent){const k=canonical(d.target);if(pending.has(k))throw Error('Multiple pending requests for one Calendar target.');pending.add(k);}
    return s;
   }
@@ -162,6 +187,31 @@
   function find(s,id){const d=s.drafts.find(x=>x.id===id);if(!d)throw Error('Calendar draft changed or is already archived.');return d;}
   function make(t,c,b){checkChange(t,c);if(b!==null)checkSnapshot(b,owner,t);const id=newId();if(!uuid(id))throw Error('Stable Calendar draft ID required.');
    return {id,owner,target:clone(t),change:clone(c),base:b===null?null:clone(b),intent:null};}
+  function findLocal(s,id){
+   const d=s.localDrafts.find(x=>x.id===id);
+   if(!d)throw Error('Calendar fallback draft changed or is already archived.');
+   return d;
+  }
+  // Reconstruct what the shared draft list plus the editable fallback
+  // actually represents. Unknown local fields or reorder-only changes must
+  // fail closed rather than be acknowledged and lost from the caller queue.
+  function staleFallback(before,after,edits){
+   const represented=clone(before);
+   for(const e of edits){
+    if(e.target.path!=='cycles')represented[e.target.path]=clone(e.change.value);
+    else{
+     const i=represented.cycles.findIndex(c=>c.kind==='digital'&&'sk_'+c.id===e.target.key);
+     if(e.change.op==='remove'){if(i>=0)represented.cycles.splice(i,1);}
+     else if(i>=0)represented.cycles[i]=clone(e.change.value);
+     else represented.cycles.push(clone(e.change.value));
+    }
+   }
+   if(!Array.isArray(before.garbage)||!Array.isArray(after.garbage))
+    throw Error('Calendar fallback requires review. Original edit retained.');
+   represented.garbage=clone(after.garbage);
+   if(!same(represented,after))throw Error('Stale Calendar edit includes unreviewed local changes. Original edit retained.');
+   return !same(before.garbage,after.garbage);
+  }
   function remembered(s,t){checkSnapshot(s,owner,t);const out=clone(s);reviewProofs.set(out,canonical(out));return out;}
   function reviewed(s,t){scope.assert();if(reviewProofs.get(s)!==canonical(s))throw Error('Review the exact Calendar server value first.');checkSnapshot(s,owner,t);}
   function prepareIntent(s,d,b){
@@ -200,10 +250,41 @@
     const previousView=clone(before),nextView=clone(after),bases=clone(reviews),edits=changes(previousView,nextView);
     return locked(async()=>{
      const previous=raw(),s=parse(previous);
-     for(const e of edits){const b=bases.find(x=>same(x.target,e.target))||null;s.drafts.push(make(e.target,e.change,b));}
      const sameView=s.view===null?s.reviews.length===0&&bases.length===0:same(s.view,previousView)&&same(s.reviews,bases);
+     let localDrafts=0;
+     if(!sameView&&staleFallback(previousView,nextView,edits)){
+      const d={id:newId(),owner,path:'garbage',before:clone(previousView.garbage),after:clone(nextView.garbage)};
+      localDraft(d);s.localDrafts.push(d);localDrafts=1;
+     }
+     for(const e of edits){const b=bases.find(x=>same(x.target,e.target))||null;s.drafts.push(make(e.target,e.change,b));}
      if(sameView)s.view=nextView; // Never replace another tab's newer view or reviewed versions.
-     save(s,previous);return {viewSaved:sameView,drafts:edits.length};
+     save(s,previous);return {viewSaved:sameView,drafts:edits.length,localDrafts};
+    });
+   },
+   // Local review is separate from RPC snapshot proof. Bind it to the
+   // exact journal bytes so even a concurrent edit on another target
+   // invalidates a previously displayed decision.
+   reviewLocal(id){
+    const previous=raw(),s=parse(previous),d=findLocal(s,id);
+    const review=clone({owner,draft:d,current:s.view.garbage});
+    localProofs.set(review,{raw:previous,encoded:canonical(review)});
+    return review;
+   },
+   async resolveLocal(review,action){
+    return locked(async()=>{
+     const previous=raw(),proof=localProofs.get(review),s=parse(previous);
+     if(!proof||proof.raw!==previous||proof.encoded!==canonical(review)||review.owner!==owner)
+      throw Error('Review the latest saved Calendar fallback before deciding.');
+     const d=findLocal(s,review.draft.id);
+     if(!same(d,review.draft)||!same(s.view.garbage,review.current)||!['apply','keep'].includes(action))
+      throw Error('Calendar fallback decision was not confirmed.');
+     // Keep both competing values in retained history. Only the local
+     // fallback field can change; no server draft, review or request ID.
+     s.localHistory.push({draft:clone(d),resolution:action==='apply'?'applied':'kept-current',previous:clone(s.view.garbage)});
+     s.localDrafts=s.localDrafts.filter(x=>x.id!==d.id);
+     if(action==='apply')s.view.garbage=clone(d.after);
+     save(s,previous,true);return clone(s);
+
     });
    },
    async read(t){checkTarget(t);return remembered(await rpc('ga_calendar_shared_read',{p_target:clone(t)}),t);},

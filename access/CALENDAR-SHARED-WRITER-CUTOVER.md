@@ -88,3 +88,41 @@ view bytes. The copied garbage strip and shared-value input/title attributes
 encode text in the correct context; exact stored strings are unchanged. Tests
 exercise a mismatched view and literal markup/quote-bearing values in the
 actual copied controls. Production source is not edited.
+
+### N5R-A — Retain local fallback edits from stale tabs
+
+Review 1 reproduced a stale Calendar view with `viewSaved: false, drafts: 0`:
+the garbage fallback is deliberately not a shared writer target, so the old
+capture dropped the only changed value from the durable journal and the
+caller removed it from its unsaved queue.
+
+The corrected owner-local v1 slot adds `localDrafts` and `localHistory`.
+Slots created by N5B without either field remain readable; a partially
+present or corrupt journal fails closed. Under the existing owner Web Lock,
+a stale view records the exact original and proposed local garbage arrays
+alongside any independently captured shared drafts. Newer saved views,
+reviewed versions and prepared RPC intents are untouched. Unrepresented
+local changes refuse the whole capture rather than acknowledge missing data.
+The common record count and byte limits include the new history; quota,
+missing locks and validation errors leave the original queue available for
+retry/copy. There is no silent history pruning.
+
+The recovery panel shows the original, saved and proposed fallback. An
+explicit keep/apply decision is bound to the exact displayed journal bytes;
+a newer edit invalidates that review. Apply changes only the saved local
+garbage field, and the original proposal and prior saved value remain in
+local history. The current tab updates only that field, never adopting
+newer shared revisions for its stale view. Neither local review nor
+resolution sends a server write. Unstored work remains owner-bound and
+single-flight across account re-entry. Unstored in-memory changes still
+require retry/copy before reload. This phase addresses signed-in N5B staging;
+guest storage, remote collection/absence contracts, offline remote cache,
+rejection recovery and Sukkiri remain separate.
+
+Native tests cover v1 compatibility, local-only and mixed stale captures,
+reload, exact review, competing fallback values, quota and journal bounds,
+unknown/corrupt data, and A-B-A isolation. The browser suite exercises the
+actual garbage input in two tabs, retains the proposal across account switch
+and reload, and explicitly applies or keeps local values without any RPC
+write. Normal Calendar regressions and screenshot checks remain mandatory.
+No original production sources or hosted data are changed.
