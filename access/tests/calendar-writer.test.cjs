@@ -393,7 +393,7 @@ test('N5R-F1 rejection archive is atomic under storage refusal and preserves exa
  const {f,w,d,p}=await rejectedFixture(),r=await w.run(d.id),raw=f.s.getItem(w.storageKey);
  f.s.fail=true;await assert.rejects(()=>w.resolve(d.id,r,'keep-rejected'),/quota/);f.s.fail=false;
  assert.equal(f.s.getItem(w.storageKey),raw);
- const unlocked=f.writer(f.accounts.scope(),{});await assert.rejects(()=>unlocked.resolve(d.id,r,'keep-rejected'),/Web Locks/);
+ const unlocked=f.writer(f.accounts.scope(),{});assert.throws(()=>unlocked.resolve(d.id,r,'keep-rejected'),/Web Locks/);
  assert.equal(f.s.getItem(w.storageKey),raw);
  const closed=await w.resolve(d.id,r,'keep-rejected');
  assert.deepEqual(closed.history.at(-1),{draft:p,resolution:'rejected-local-only',rejection:r});
@@ -424,7 +424,7 @@ test('N5R-F1 late rejected response across A-B-A cannot transfer proof or archiv
  f.bind(A);const back=f.writer();assert.deepEqual(back.state().drafts[0].intent,p.intent);
  held.release();await assert.rejects(run,/account changed/);
  const result=await back.run(d.id);assert.equal(result.status,'rejected');assert.equal(result.replayed,true);
- await assert.rejects(()=>w.resolve(d.id,result,'keep-rejected'),/account changed/);
+ assert.throws(()=>w.resolve(d.id,result,'keep-rejected'),/account changed/);
  assert.equal(back.state().drafts.length,1);await back.resolve(d.id,result,'keep-rejected');
  assert.equal(back.state().history.at(-1).rejection.request_id,p.intent.requestId);
 });
