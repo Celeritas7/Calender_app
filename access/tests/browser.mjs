@@ -37,8 +37,9 @@ try{
  await p.evaluate(()=>{
   localStorage.setItem('calapp_sukkiri','{"legacy":"retained"}');localStorage.setItem('akatsuki_seen_cal_v2','old-cache');
   CalN5BFixture.legacy(CalN5BFixture.A,CalN5B.target('show'),{op:'put',value:true});
-  CalN5BFixture.remote(CalN5BFixture.A,[{path:'cycles',owner_app:'sukkiri',seq:1,scalar:null,items:[{id:'sk_home',kind:'home',name:'Remote home',every:14,anchor:'2026-11-29',color:'#123456'}]},
-   {path:'garbage',owner_app:'sukkiri',seq:2,scalar:null,items:[{id:'g_safe',label:'<b id="n5b-injected">Literal garbage</b>',short:'Literal',icon:'trash',days:[0,1,2,3,4,5,6],weeks:[],color:'#123456'}]}]);
+  const F=CalN5BFixture,T=(path,key)=>({doc:'calapp_sukkiri',app:'sukkiri',path,key});
+  F.legacy(F.A,T('cycles','sk_home'),{op:'put',value:{id:'sk_home',kind:'home',name:'Remote home',every:14,anchor:'2026-11-29',color:'#123456'}});
+  F.legacy(F.A,T('garbage','g_safe'),{op:'put',value:{id:'g_safe',label:'<b id="n5b-injected">Literal garbage</b>',short:'Literal',icon:'trash',days:[0,1,2,3,4,5,6],weeks:[],color:'#123456'}});
  });
  await p.locator('#n5b-signin-a').click();await waitOwner(p,A);
  await p.waitForFunction(()=>sk.cycles.some(c=>c.id==='sk_home')&&skGarbRemote);
@@ -178,5 +179,102 @@ try{
   assert.deepEqual(left.errors,[]);assert.deepEqual(right.errors,[]);assert.deepEqual(left.external,[]);assert.deepEqual(right.external,[]);
   console.log('PASS N5R-A real fallback controls: stale local-only edit, account isolation, reload, newer fallback review, keep/apply history, zero server writes');
  }finally{await localCtx.close();}
+ // N5R-C: a real copied Calendar uses candidate-28 shaped collections only.
+ const remoteCtx=await browser.newContext({serviceWorkers:'block'});
+ try{
+  const left=await pageFor(remoteCtx,360),x=left.page;
+  const keys={cycles:'cal-n5r-c-v1:'+A+':cycles',garbage:'cal-n5r-c-v1:'+A+':garbage'};
+  await x.evaluate(()=>{
+   const F=CalN5BFixture,T=(path,key)=>({doc:'calapp_sukkiri',app:'sukkiri',path,key});
+   localStorage.setItem('calapp_sukkiri','legacy remote bytes');
+   F.legacy(F.A,T('cycles','sk_sk_home'),{op:'put',value:{id:'sk_home',kind:'home',name:'Literal " data-n5r-probe="text',every:7,anchor:'2026-11-29',color:'#123456',wk:true}});
+   F.legacy(F.A,T('garbage','g_remote'),{op:'put',value:{id:'g_remote',label:'Remote garbage',short:'R',icon:'trash',color:'#abcdef',days:[0,1,2,3,4,5,6],weeks:[]}});
+  });
+  await x.evaluate(()=>CalN5BFixture.signIn(CalN5BFixture.A));await waitOwner(x,A);
+  await x.waitForFunction(()=>sk.cycles.some(c=>c.id==='sk_home')&&skGarbRemote);
+  await open(x);
+  assert.ok((await x.locator('#sk-ov').textContent()).includes('Remote garbage'));
+  assert.equal(await x.locator('[data-n5r-probe]').count(),0);
+  const localJournal=await state(x);
+  const saved=await x.evaluate(k=>[localStorage.getItem(k.cycles),localStorage.getItem(k.garbage)],keys);
+  assert.ok(saved.every(Boolean));
+  // Offline cold reopen loads exact same-owner cache before any network reply.
+  await x.evaluate(()=>CalN5BFixture.offline(true));await x.reload({waitUntil:'load'});await waitOwner(x,A);
+  await x.waitForFunction(()=>sk.cycles.some(c=>c.id==='sk_home')&&skGarbRemote);
+  await x.waitForFunction(()=>calHub.cachedSukkiri().details.cycles.note.includes('held'));
+  assert.deepEqual(await x.evaluate(k=>[localStorage.getItem(k.cycles),localStorage.getItem(k.garbage)],keys),saved);
+  await x.evaluate(()=>CalN5BFixture.signIn(CalN5BFixture.B));await waitOwner(x,B);await open(x);
+  assert.equal(await x.evaluate(()=>sk.cycles.some(c=>c.id==='sk_home')),false);assert.equal(await x.evaluate(()=>skGarbRemote),false);
+  await x.evaluate(()=>CalN5BFixture.signIn(CalN5BFixture.A));await waitOwner(x,A);
+  await x.waitForFunction(()=>sk.cycles.some(c=>c.id==='sk_home')&&skGarbRemote);
+  await x.evaluate(()=>{CalN5BFixture.offline(false);
+   const F=CalN5BFixture;F.legacy(F.A,{doc:'calapp_sukkiri',app:'sukkiri',path:'cycles',key:'sk_sk_home'},{op:'remove'});
+   F.overrideCollection(F.A,'garbage',{data:null,error:{code:'NETWORK'}});
+  });
+  await open(x);await action(x,'refresh-sukkiri').click();
+  await x.waitForFunction(()=>calHub.cachedSukkiri().details.cycles.status==='deleted'&&!sk.cycles.some(c=>c.kind==='home')&&skGarbRemote);
+  await x.waitForFunction(()=>calHub.cachedSukkiri().details.garbage.note.includes('held'));
+  assert.ok((await x.locator('#n5r-c-remote-status').textContent()).includes('Home cycles: deleted'));
+  assert.deepEqual((await state(x)),localJournal);
+  // Complete the first explicit pair before arming the next held transport.
+  await x.evaluate(()=>CalN5BUI.pull());
+  // Keep the delayed cycles path in flight, then apply a new independent
+  // garbage schedule. The UI must update before releasing the held read.
+  await x.evaluate(()=>{
+   const F=CalN5BFixture,t={doc:'calapp_sukkiri',app:'sukkiri',path:'garbage',key:'g_remote'},old=F.collection(F.A,'garbage').records[0].record.value;
+   F.overrideCollection(F.A,'garbage',null);
+   F.legacy(F.A,t,{op:'put',value:{...old,label:'Updated remote garbage',days:[2,5]}});
+   window.n5rHeld=F.holdNextRemote('cycles');window.n5rPull=CalN5BUI.pull();
+  });
+  await x.evaluate(()=>window.n5rHeld.begun);
+  await x.waitForFunction(()=>sk.garbage.some(g=>g.label==='Updated remote garbage'));
+  assert.equal(await x.evaluate(()=>sk.cycles.some(c=>c.kind==='home')),false);
+  // Switch A-B-A with an old response still pending. Its account epoch
+  // cannot write either owner's new cache.
+  await x.evaluate(()=>CalN5BFixture.signIn(CalN5BFixture.B));await waitOwner(x,B);
+  assert.equal(await x.evaluate(()=>sk.garbage.some(g=>g.id==='g_remote')),false);
+  await x.evaluate(()=>CalN5BFixture.signIn(CalN5BFixture.A));await waitOwner(x,A);
+  await x.evaluate(()=>window.n5rHeld.release());await x.evaluate(()=>window.n5rPull);
+  await x.waitForFunction(()=>!sk.cycles.some(c=>c.kind==='home')&&sk.garbage.some(g=>g.label==='Updated remote garbage'));
+  // Physical absence, mixed legacy scalar + items, and malformed value
+  // cannot masquerade as explicit deletion.
+  await x.evaluate(()=>{
+   const F=CalN5BFixture,T=(path,key)=>({doc:'calapp_sukkiri',app:'sukkiri',path,key});
+   F.purge(F.A,T('cycles','sk_sk_home'));
+   F.legacy(F.A,T('garbage',''),{op:'put',value:[]});
+  });
+  await open(x);await action(x,'refresh-sukkiri').click();
+  await x.waitForFunction(()=>calHub.cachedSukkiri().details.cycles.note.includes('absent: retained')&&calHub.cachedSukkiri().details.garbage.note.includes('held'));
+  assert.equal(await x.evaluate(()=>sk.cycles.some(c=>c.kind==='home')),false);
+  assert.equal(await x.evaluate(()=>sk.garbage.some(g=>g.label==='Updated remote garbage')),true);
+  // Explicit garbage tombstones allow the original local fallback to return;
+  // no Sukkiri rule is copied into Calendar's saved editable local journal.
+  await x.evaluate(()=>{
+   const F=CalN5BFixture,T=(path,key)=>({doc:'calapp_sukkiri',app:'sukkiri',path,key});
+   F.legacy(F.A,T('garbage',''),{op:'remove'});F.legacy(F.A,T('garbage','g_remote'),{op:'remove'});
+  });
+  await open(x);await action(x,'refresh-sukkiri').click();
+  await x.waitForFunction(()=>calHub.cachedSukkiri().details.garbage.status==='deleted'&&!skGarbRemote);
+  await x.locator('[data-gl="g1"]').waitFor();
+  assert.equal(await x.locator('[data-gl="g1"]').inputValue(),'Burnable');
+  await x.evaluate(()=>CalN5BFixture.offline(true));await x.reload({waitUntil:'load'});await waitOwner(x,A);
+  await x.waitForFunction(()=>!sk.cycles.some(c=>c.kind==='home')&&!skGarbRemote);
+  assert.equal(await x.evaluate(()=>localStorage.getItem('calapp_sukkiri')),'legacy remote bytes');
+  assert.deepEqual(await state(x),localJournal);
+  const other=await pageFor(remoteCtx,1280),y=other.page;
+  await y.evaluate(()=>{CalN5BFixture.offline(true);CalN5BFixture.signIn(CalN5BFixture.A);});await waitOwner(y,A);
+  await y.waitForFunction(()=>!sk.cycles.some(c=>c.kind==='home')&&!skGarbRemote);
+  for(const page of [x,y]){
+   await open(page);
+   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0);
+   assert.equal((await writes(page)).length,0);
+   assert.equal(await page.evaluate(()=>CalN5BFixture.calls().some(c=>c.name==='legacy-grouped-read')),false);
+  }
+  await x.screenshot({path:path.join(out,'n5r-c-tombstone-mobile.png'),fullPage:true});
+  await y.screenshot({path:path.join(out,'n5r-c-tombstone-desktop.png'),fullPage:true});
+  assert.deepEqual(left.errors,[]);assert.deepEqual(other.errors,[]);assert.deepEqual(left.external,[]);assert.deepEqual(other.external,[]);
+  console.log('PASS N5R-C explicit deletion, offline same-owner cache, independent path refresh, delayed account response, mixed/absence hold, garbage fallback, no writes');
+ }finally{await remoteCtx.close();}
+
 
 }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}
