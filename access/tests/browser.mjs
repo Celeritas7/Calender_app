@@ -392,4 +392,113 @@ try{
 
 
 
+
+ // R1R-CAP-C: actual Calendar editor/recovery controls plus genuine
+ // localStorage quota. Synthetic RPC only; no live backend or eviction.
+ const capacityCtx=await browser.newContext({serviceWorkers:'block'});
+ try{
+  const left=await pageFor(capacityCtx,360),x=left.page;
+  const keys=await x.evaluate(()=>{
+   const F=CalN5BFixture,T=(path,key)=>({doc:'calapp_sukkiri',app:'sukkiri',path,key});
+   localStorage.setItem('calapp_sukkiri','retained legacy unscoped bytes');
+   localStorage.setItem('akatsuki_seen_cal_v2','retained legacy hash');
+   F.legacy(F.A,CalN5B.target('show'),{op:'put',value:true});
+   F.legacy(F.A,T('cycles','sk_cap_home'),{op:'put',value:{id:'sk_cap_home',name:'Capacity home',kind:'home',every:7,anchor:'2026-12-01'}});
+   F.legacy(F.A,T('garbage','cap_g'),{op:'put',value:{id:'cap_g',label:'Capacity garbage',short:'G',icon:'trash',days:[1],weeks:[]}});
+   F.legacy(F.B,T('cycles','sk_cap_other'),{op:'put',value:{id:'sk_cap_other',name:'Other owner only',kind:'home',every:7,anchor:'2026-12-01'}});
+   return {cycles:'cal-n5r-c-v1:'+F.A+':cycles',garbage:'cal-n5r-c-v1:'+F.A+':garbage',other:'cal-n5r-c-v1:'+F.B+':cycles',journal:'cal-n5b-v1:'+F.A};
+  });
+  await x.evaluate(()=>CalN5BFixture.signIn(CalN5BFixture.A));await waitOwner(x,A);await open(x);
+  await x.evaluate(()=>CalN5BUI.pull());
+  await x.waitForFunction(()=>sk.cycles.some(c=>c.id==='sk_cap_home')&&skGarbRemote);
+  await action(x,'inventory').click();await action(x,'apply-review','show').waitFor();
+  await action(x,'apply-review','show').click();await x.waitForFunction(()=>calHub.writer.state().reviews.some(r=>r.target.path==='show'));
+  await x.locator('#sk-show').uncheck();await count(x,1);
+  const d=(await state(x)).drafts[0];assert.equal(d.target.path,'show');
+  await action(x,'prepare',d.id).click();await x.waitForFunction(id=>!!calHub.writer.state().drafts.find(v=>v.id===id)?.intent,d.id);
+  const pending=(await state(x)).drafts[0],before=await x.evaluate(()=>CalN5BFixture.server());
+  await x.evaluate(()=>{CalN5BFixture.rejectNextWrite('collection_capacity');CalN5BFixture.loseNextReply();});
+  await action(x,'send',d.id).click();await x.waitForFunction(()=>document.getElementById('n5b-status').textContent.includes('not confirmed'));
+  assert.equal(await action(x,'keep-rejected',d.id).count(),0);
+  const rejected=await x.evaluate(()=>CalN5BFixture.server());
+  assert.equal(rejected.seq,before.seq);assert.deepEqual(rejected.rows,before.rows);assert.deepEqual(rejected.receipts,before.receipts);
+  assert.equal(Object.keys(rejected.rejections).length,1);
+  const original=await state(x);
+  await x.evaluate(()=>CalN5BFixture.offline(true));await x.reload({waitUntil:'load'});await waitOwner(x,A);await open(x);
+  assert.deepEqual(await state(x),original);
+  await action(x,'send',d.id).click();await x.waitForFunction(()=>document.getElementById('n5b-status').textContent.includes('not confirmed'));
+  assert.equal(await action(x,'keep-rejected',d.id).count(),0);
+  await x.evaluate(()=>{CalN5BFixture.offline(false);CalN5BFixture.malformNextReply();});
+  await action(x,'send',d.id).click();await x.waitForFunction(()=>document.getElementById('n5b-status').textContent.includes('identity was not confirmed'));
+  assert.equal(await action(x,'keep-rejected',d.id).count(),0);
+  await action(x,'send',d.id).click();await action(x,'keep-rejected',d.id).waitFor();
+  const card=x.locator('[data-draft-card="'+d.id+'"]');
+  const shown=(await card.locator('pre').allTextContents()).map(JSON.parse).find(v=>v.status==='rejected');
+  assert.equal(shown.rejection_code,'collection_capacity');assert.equal(shown.replayed,true);assert.equal(shown.request_id,pending.intent.requestId);
+  assert.deepEqual(shown.change,pending.change);assert.match(await card.textContent(),/Collection capacity hold.*tombstones/);
+  assert.equal(await action(x,'confirm',d.id).count(),0);assert.equal(await action(x,'reapply',d.id).count(),0);
+  await x.screenshot({path:path.join(out,'r1r-cap-c-capacity-rejection.png'),fullPage:true});
+  await action(x,'keep-rejected',d.id).click();await count(x,0);
+  const closed=await state(x);assert.deepEqual(closed.view,original.view);assert.deepEqual(closed.reviews,original.reviews);
+  assert.deepEqual(closed.history.at(-1),{draft:pending,resolution:'rejected-local-only',rejection:shown});
+  assert.deepEqual(await x.evaluate(()=>CalN5BFixture.server()),rejected);
+  await x.reload({waitUntil:'load'});await waitOwner(x,A);await open(x);
+  assert.deepEqual(await state(x),closed);assert.match(await x.locator('#n5b-recovery').textContent(),/Retained capacity rejection history: 1/);
+  // Store an independent prepared practical-data edit and B's confirmed
+  // cache. A subsequent read failure must not touch either.
+  const wm=x.locator('#sk-wm');await wm.setChecked(!(await wm.isChecked()));await count(x,1);
+  const n=(await state(x)).drafts[0];assert.equal(n.target.path,'wm');
+  await action(x,'review-draft',n.id).click();await action(x,'prepare-reviewed',n.id).waitFor();await action(x,'prepare-reviewed',n.id).click();
+  await x.waitForFunction(id=>!!calHub.writer.state().drafts.find(v=>v.id===id)?.intent,n.id);
+  const pendingState=await state(x);
+  await x.evaluate(()=>CalN5BFixture.signIn(CalN5BFixture.B));await waitOwner(x,B);await x.evaluate(()=>CalN5BUI.pull());
+  await x.waitForFunction(()=>sk.cycles.some(c=>c.id==='sk_cap_other'));
+  assert.equal((await state(x)).drafts.length,0);assert.equal(await x.evaluate(()=>sk.cycles.some(c=>c.id==='sk_cap_home')),false);
+  await x.evaluate(()=>CalN5BFixture.signIn(CalN5BFixture.A));await waitOwner(x,A);await x.evaluate(()=>CalN5BUI.pull());await open(x);
+  assert.deepEqual(await state(x),pendingState);
+  const quota=await x.evaluate(keys=>{
+   const F=CalN5BFixture,t={doc:'calapp_sukkiri',app:'sukkiri',path:'cycles',key:'sk_cap_historical'};
+   // A newly discovered retained tombstone grows the full snapshot, not
+   // the displayed live list. Seed only synthetic server history.
+   F.legacy(F.A,t,{op:'put',value:{id:t.key,kind:'home',name:'日本語'+'x'.repeat(20000),every:7,anchor:'2026-12-01'}});
+   F.legacy(F.A,t,{op:'remove'});
+   const filler='cal-r1r-cap-c-disposable-quota-filler';
+   const tracked=[...Object.values(keys),'calapp_sukkiri','akatsuki_seen_cal_v2','n5b-synthetic-server-v1'];
+   const previous=Object.fromEntries(tracked.map(k=>[k,localStorage.getItem(k)]));
+   if(localStorage.getItem(filler)!==null)throw Error('Unexpected disposable quota filler');
+   let lo=0,hi=6*1024*1024,hit=false;
+   while(lo<hi){
+    const mid=Math.ceil((lo+hi)/2);
+    try{localStorage.setItem(filler,'x'.repeat(mid));lo=mid;}
+    catch(e){if(e.name!=='QuotaExceededError')throw e;hit=true;hi=mid-1;}
+   }
+   if(!hit||lo===0)throw Error('Actual Chromium storage quota not established within test bound');
+   localStorage.setItem(filler,'x'.repeat(lo));
+   return {filler,tracked,previous,collection:F.collection(F.A,'cycles'),units:lo};
+  },keys);
+  assert.ok(quota.units>0);assert.ok(Object.values(quota.previous).every(v=>v!==null));
+  const tracked=()=>x.evaluate(ks=>Object.fromEntries(ks.map(k=>[k,localStorage.getItem(k)])),quota.tracked);
+  const liveBefore=await x.evaluate(()=>calHub.cachedSukkiri().cycles);
+  await x.evaluate(()=>CalN5BUI.pull());await x.waitForFunction(()=>calHub.cachedSukkiri().details.cycles.note.includes('storage quota reached'));
+  assert.match(await x.locator('#n5r-c-remote-status').textContent(),/held:.*storage quota reached/);
+  assert.deepEqual(await tracked(),quota.previous);assert.deepEqual(await state(x),pendingState);
+  assert.deepEqual(await x.evaluate(()=>calHub.cachedSukkiri().cycles),liveBefore);assert.equal((await writes(x)).length,0);
+  await x.evaluate(()=>CalN5BFixture.offline(true));await x.reload({waitUntil:'load'});await waitOwner(x,A);await open(x);
+  assert.deepEqual(await tracked(),quota.previous);assert.deepEqual(await state(x),pendingState);
+  assert.deepEqual(await x.evaluate(()=>calHub.cachedSukkiri().cycles),liveBefore);
+  await x.evaluate(filler=>{localStorage.removeItem(filler);CalN5BFixture.offline(false);},quota.filler);
+  await x.evaluate(()=>CalN5BUI.pull());await x.waitForFunction(()=>calHub.cachedSukkiri().details.cycles.note==='confirmed');
+  const after=await tracked();assert.deepEqual(JSON.parse(after[keys.cycles]).collection,quota.collection);
+  assert.deepEqual({...after,[keys.cycles]:quota.previous[keys.cycles]},quota.previous);
+  assert.deepEqual(await state(x),pendingState);assert.equal((await writes(x)).length,0);
+  assert.deepEqual(await x.evaluate(()=>calHub.cachedSukkiri().cycles),liveBefore);
+  await x.evaluate(()=>CalN5BFixture.signIn(CalN5BFixture.B));await waitOwner(x,B);
+  await x.waitForFunction(()=>sk.cycles.some(c=>c.id==='sk_cap_other'));
+  assert.equal((await state(x)).drafts.length,0);
+  await x.evaluate(()=>CalN5BFixture.signIn(CalN5BFixture.A));await waitOwner(x,A);await open(x);
+  assert.deepEqual(await state(x),pendingState);assert.deepEqual(await x.evaluate(()=>calHub.cachedSukkiri().cycles),liveBefore);
+  assert.deepEqual(left.errors,[]);assert.deepEqual(left.external,[]);
+  console.log('PASS R1R-CAP-C actual Calendar controls, exact capacity rejection, cold offline retry, genuine Chromium quota exhaustion, full tombstone cache and pending journal recovery, owner isolation');
+ }finally{await capacityCtx.close();}
+
 }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

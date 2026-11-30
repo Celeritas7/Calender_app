@@ -14,7 +14,7 @@ function locks(){
  const queues=new Map();return {request(k,{signal},work){const prev=queues.get(k)||Promise.resolve();const p=prev.catch(()=>{}).then(()=>{if(signal.aborted)throw Error('Account aborted');return work();});queues.set(k,p);return p;}};
 }
 function backend(){
- const rows=new Map(),receipts=new Map(),rejections=new Map(),calls=[];let seq=0,lose=false,malformed=false,held=null,writeError=null,alterReply=null;
+ const rows=new Map(),receipts=new Map(),rejections=new Map(),calls=[];let seq=0,lose=false,malformed=false,held=null,writeError=null,alterReply=null,rejectNext=null;
  const key=(owner,t)=>owner+':'+C.canonical(t);
  const snapshot=(owner,t)=>{const r=rows.get(key(owner,t));return {protocol:C.protocol,owner,target:C.clone(t),revision:r?String(r.seq).padStart(32,'0'):null,record:r?C.clone(r):null};};
  function mutate(owner,t,c){
@@ -34,9 +34,9 @@ function backend(){
   else if(rejected){if(!C.same(rejected.envelope,envelope))return {error:{code:'22023'}};result={...envelope,status:'rejected',replayed:true,rejection_code:rejected.reason,rejected_revision:rev,current};}
   else if(rev!==current.revision)result={...envelope,status:'conflict',replayed:false,current};
   else{
-   let reason=null;
-   if(c.op==='remove'&&(!current.record||current.record.deleted_at!==null))reason='not_live_item';
-   if(c.op==='put'&&t.path==='cycles'&&(!Number.isSafeInteger(c.value?.every)||c.value.every<1))reason='invalid_value';
+   let reason=rejectNext;rejectNext=null;
+   if(!reason&&c.op==='remove'&&(!current.record||current.record.deleted_at!==null))reason='not_live_item';
+   if(!reason&&c.op==='put'&&t.path==='cycles'&&(!Number.isSafeInteger(c.value?.every)||c.value.every<1))reason='invalid_value';
    if(reason){rejections.set(receiptKey,{envelope:C.clone(envelope),reason});result={...envelope,status:'rejected',replayed:false,rejection_code:reason,rejected_revision:rev,current};}
    else{const after=mutate(owner,t,c);receipts.set(receiptKey,{envelope:C.clone(envelope),revision:after.revision});result={...envelope,status:'saved',replayed:false,applied_revision:after.revision,applied_items:[],current:after};}
   }
@@ -46,7 +46,7 @@ function backend(){
   if(alterReply){const fn=alterReply;alterReply=null;result=fn(C.clone(result));}
   return {data:C.clone(result),error:null};
  }
- return {rows,receipts,rejections,calls,snapshot,mutate,clock:()=>seq,failNext(code){writeError=code;},alterNext(fn){alterReply=fn;},lose(){lose=true;},malform(){malformed=true;},hold(){let release,started;const wait=new Promise(r=>release=r),begun=new Promise(r=>started=r);held={wait,started};return {begun,release};},rpc};
+ return {rows,receipts,rejections,calls,snapshot,mutate,clock:()=>seq,failNext(code){writeError=code;},rejectNext(code){rejectNext=code;},alterNext(fn){alterReply=fn;},lose(){lose=true;},malform(){malformed=true;},hold(){let release,started;const wait=new Promise(r=>release=r),begun=new Promise(r=>started=r);held={wait,started};return {begun,release};},rpc};
 }
 function fixture(){
  let owner=A;const s=storage(),l=locks(),server=backend(),accounts=C.createAccounts({getOwner:()=>owner});
@@ -427,4 +427,59 @@ test('N5R-F1 late rejected response across A-B-A cannot transfer proof or archiv
  assert.throws(()=>w.resolve(d.id,result,'keep-rejected'),/account changed/);
  assert.equal(back.state().drafts.length,1);await back.resolve(d.id,result,'keep-rejected');
  assert.equal(back.state().history.at(-1).rejection.request_id,p.intent.requestId);
+});
+
+
+test('R1R-CAP-C exact scalar capacity rejection survives lost reply, offline-equivalent reload, malformed proof and archive quota failure',async()=>{
+ const f=fixture(),w=f.writer(),v=defaults();f.server.mutate(A,T,put([]));
+ const bases=await w.applyReview(await w.read(T),v,v,[]);
+ const edited={...v,away:['2026-12-01']},d=await draft(w,v,edited,bases),p=await prepare(w,d);
+ // Independent pending request and stale local-only fallback must survive.
+ const newer={...edited,show:false};const other=await draft(w,edited,newer,bases);await prepare(w,other);
+ await w.capture(edited,{...edited,garbage:[]},bases);
+ const original=w.state(),raw=f.s.getItem(w.storageKey);
+ assert.equal(original.localDrafts.length,1);
+ const row=f.server.snapshot(A,T),clock=f.server.clock(),rows=C.clone([...f.server.rows.entries()]);
+ f.server.failNext('22023');await assert.rejects(()=>w.run(d.id),/not confirmed/);
+ assert.equal(f.server.rejections.size,0);assert.equal(f.s.getItem(w.storageKey),raw);
+ f.server.rejectNext('collection_capacity');f.server.lose();await assert.rejects(()=>w.run(d.id),/not confirmed/);
+ assert.equal(f.server.rejections.size,1);assert.equal(f.server.receipts.size,0);
+ assert.equal(f.server.clock(),clock);assert.deepEqual([...f.server.rows.entries()],rows);assert.equal(f.s.getItem(w.storageKey),raw);
+ f.bind(B);assert.deepEqual(f.writer().state().drafts,[]);
+ f.bind(A);const back=f.writer();assert.deepEqual(back.state(),original);
+ f.server.failNext('NETWORK');await assert.rejects(()=>back.run(d.id),/not confirmed/);
+ assert.equal(f.s.getItem(w.storageKey),raw);
+ f.server.malform();await assert.rejects(()=>back.run(d.id),/identity was not confirmed/);
+ const proof=await back.run(d.id);assert.equal(proof.status,'rejected');assert.equal(proof.replayed,true);
+ assert.equal(proof.rejection_code,'collection_capacity');assert.equal(proof.rejected_revision,p.intent.expectedRevision);
+ assert.deepEqual(proof.current,row);
+ for(const alter of [r=>{r.owner=B;},r=>{r.target.path='done';},r=>{r.request_id=randomUUID();},r=>{r.change.value=['2026-12-02'];},
+  r=>{r.rejected_revision=null;},r=>{r.replayed='true';},r=>{r.applied_items=[];},r=>{r.current.record.value=['2026-12-02'];},r=>{r.rejection_code='unknown_capacity';}]){
+  const wrong=C.clone(proof);alter(wrong);assert.throws(()=>C.checkResult(wrong,A,p.intent,p.base));
+ }
+ await assert.rejects(()=>back.resolve(d.id,C.clone(proof),'keep-rejected'),/Original displayed/);
+ await assert.rejects(()=>back.resolve(d.id,proof,'confirm'),/definitive Calendar rejection/);
+ await assert.rejects(()=>back.localOnly(d.id),/Pending Calendar request/);
+ f.s.fail=true;await assert.rejects(()=>back.resolve(d.id,proof,'keep-rejected'),/quota/);f.s.fail=false;
+ assert.equal(f.s.getItem(w.storageKey),raw);
+ const closed=await back.resolve(d.id,proof,'keep-rejected');
+ assert.deepEqual(closed.view,original.view);assert.deepEqual(closed.reviews,original.reviews);
+ assert.deepEqual(closed.localDrafts,original.localDrafts);assert.deepEqual(closed.localHistory,original.localHistory);
+ assert.deepEqual(closed.drafts,original.drafts.filter(x=>x.id!==d.id));
+ assert.deepEqual(closed.history.at(-1),{draft:p,resolution:'rejected-local-only',rejection:proof});
+ assert.deepEqual(f.writer().state(),closed);assert.equal(f.server.rejections.size,1);assert.equal(f.server.receipts.size,0);
+ assert.ok(sent(f).every(x=>x.args.p_request_id===p.intent.requestId&&C.same(x.args.p_change,p.intent.change)));
+ const corrected=await draft(back,closed.view,{...closed.view,away:['2026-12-02']},closed.reviews);
+ await assert.rejects(()=>back.prepare(corrected.id),/after the rejection/);
+ const next=await prepare(back,corrected);assert.notEqual(next.intent.requestId,p.intent.requestId);
+ assert.equal(f.server.receipts.size,0);
+});
+test('R1R-CAP-C capacity reason is restricted to the reviewed cross-app practical scalar paths, not digital cycles',async()=>{
+ const {f,w,d,p}=await rejectedFixture(),result=await w.run(d.id);
+ assert.equal(result.rejection_code,'invalid_value');
+ assert.throws(()=>C.checkResult({...result,rejection_code:'collection_capacity'},A,p.intent,p.base),/rejection evidence/);
+ const raw=f.s.getItem(w.storageKey);
+ f.server.alterNext(r=>({...r,rejection_code:'collection_capacity'}));
+ await assert.rejects(()=>w.run(d.id),/rejection evidence/);
+ assert.equal(f.s.getItem(w.storageKey),raw);assert.deepEqual(w.state().drafts[0],p);
 });

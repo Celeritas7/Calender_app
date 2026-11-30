@@ -248,7 +248,7 @@
      const r=await s.writer.run(d.id);
      if(isActive(s)){
       s.results.set(d.id,r);
-      say(s,r.status==='rejected'?'Definitive rejection confirmed. The original request cannot become saved. Review the evidence below.':
+      say(s,r.status==='rejected'?(r.rejection_code==='collection_capacity'?'Collection capacity rejection confirmed. Local work retained; publication was refused.':'Definitive rejection confirmed. The original request cannot become saved. Review the evidence below.'):
        r.status==='conflict'?'Server changed; review the displayed current value.':'Server receipt confirmed. Review current value before closing.');
      }
     },d.id);
@@ -260,6 +260,7 @@
       say(s,choice==='reapply'?'Original draft archived; new reviewed request stored. Send explicitly.':'Original draft retained in history. Review server values to update the Calendar view.');};
      if(result.status==='saved')action(card,'Confirm displayed result','confirm',()=>resolve('confirm'),d.id);
      else if(result.status==='rejected'){
+      if(result.rejection_code==='collection_capacity')card.appendChild(el('p','Collection capacity hold: this publication would exceed the reviewed retained-row or byte limit. Local work remains saved. Retained tombstones still occupy space. Do not clear saved data. The original UUID cannot become saved; any later fresh publication requires explicit review.'));
       card.appendChild(el('p','The rejected request is retained until you close it explicitly. Edit the original Calendar controls to save a corrected draft, then retry the original request to refresh its exact rejection proof. Closing does not replace your local view or publish a correction.'));
       const closeRejected=async(choice,correctedId)=>{
        if(s.unsaved.length||drainingQueues.has(s.unsaved))throw Error('Store or copy unsaved changes before closing a rejected Calendar request.');
@@ -288,7 +289,10 @@
    }
    panel.appendChild(card);
   }
-  if(state.history.length){const history=el('details');history.append(el('summary','Retained draft history ('+state.history.length+')'),pre(state.history));panel.appendChild(history);}
+  if(state.history.length){const history=el('details');history.appendChild(el('summary','Retained draft history ('+state.history.length+')'));
+   const capacityHistory=state.history.filter(h=>h.rejection?.rejection_code==='collection_capacity');
+   if(capacityHistory.length)panel.appendChild(el('p','Retained capacity rejection history: '+capacityHistory.length+' earlier publication attempt(s) were refused. Exact evidence is preserved; this history does not establish current server capacity.'));
+   history.appendChild(pre(state.history));panel.appendChild(history);}
  }
  window.CalN5BUI={bind,pull,applyRemote,save,renderRecovery};
  window.addEventListener('storage',e=>{if(stage?.writer&&e.key===stage.writer.storageKey)renderRecovery();});

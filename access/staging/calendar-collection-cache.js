@@ -3,6 +3,9 @@
  'use strict';
  const C=typeof module==='object'&&module.exports?require('./calendar-writer.js'):root.CalN5B;
  const paths=['cycles','garbage'],protocol='calendar.shared.collection.v1',doc='calapp_sukkiri';
+ // Candidate 35 keeps the existing limits; a canonical UTF-8 slot cap
+ // is not a guarantee of browser-origin quota or physical-device storage.
+ const MAX_ROWS=1024,LIMIT=2400000;
  const obj=x=>!!x&&typeof x==='object'&&!Array.isArray(x),hash=x=>typeof x==='string'&&/^[0-9a-f]{32}$/.test(x);
  const bytes=x=>new TextEncoder().encode(x).length,own=(x,k)=>Object.hasOwn(x,k);
  const exact=(x,keys)=>obj(x)&&Object.keys(x).length===keys.length&&keys.every(k=>own(x,k));
@@ -34,8 +37,9 @@
  function check(v,owner,path){
   if(!paths.includes(path)||!exact(v,['protocol','owner','consumer','source_app','doc','path','status','revision','max_seq','records'])||
     v.protocol!==protocol||v.owner!==owner||v.consumer!=='cal'||v.source_app!=='sukkiri'||v.doc!==doc||v.path!==path||
-    !Array.isArray(v.records)||v.records.length>1024)
+    !Array.isArray(v.records))
    throw Error('Sukkiri collection identity or shape was not confirmed.');
+  if(v.records.length>MAX_ROWS)throw Error('Sukkiri collection exceeds the retained-row capacity (1024).');
   if(v.records.length===0){
    if(v.status!=='absent'||v.revision!==null||v.max_seq!==null)throw Error('Sukkiri absence evidence was not confirmed.');
    return v;
@@ -105,7 +109,6 @@
   if(next.records.some(s=>!known.has(s.target.key)&&s.record.seq<=old.max_seq))
    throw Error('Unreviewed older Sukkiri row appeared.');
  }
- const LIMIT=2400000;
  function create({scope,client,storage,locks}){
   const owner=scope.owner,last={cycles:null,garbage:null},notes={cycles:'cached',garbage:'cached'};
   const key=path=>'cal-n5r-c-v1:'+owner+':'+path;
@@ -136,8 +139,17 @@
    scope.assert();if(!paths.includes(path))throw Error('Unreviewed Sukkiri collection path.');
    try{
     const r=await client.rpc('ga_calendar_collection_read',{p_consumer:'cal',p_path:path});scope.assert();
-    if(r?.error)throw Error('Sukkiri collection unavailable; retained last confirmed value.');
-    const v=C.clone(check(r?.data,owner,path));project(v);
+    if(r?.error){
+     if(r.error.code==='22023'&&r.error.message==='calendar collection exceeds review limit')
+      throw Error('Sukkiri collection exceeds the reviewed server capacity; retained last confirmed value.');
+     throw Error('Sukkiri collection unavailable; retained last confirmed value.');
+    }
+    // Bound the complete canonical slot before cloning/projecting a new
+    // collection. Never replace the retained evidence with live rows only.
+    const data=check(r?.data,owner,path);
+    const encoded=C.canonical({version:1,owner,path,collection:data});
+    if(bytes(encoded)>LIMIT)throw Error('Sukkiri collection exceeds the local cache limit.');
+    const v=JSON.parse(encoded).collection;project(v);
     if(!locks?.request)throw Error('Sukkiri cache update paused: Web Locks required.');
     await locks.request(key(path),{signal:scope.signal},async()=>{
      scope.assert();const previous=load(path);
@@ -146,10 +158,13 @@
      }
      advance(last[path],v);
      if(last[path]&&C.same(last[path],v)){notes[path]='confirmed';return;}
-     const encoded=C.canonical({version:1,owner,path,collection:v});
-     if(bytes(encoded)>LIMIT)throw Error('Sukkiri collection exceeds the local cache limit.');
      if(storage.getItem(key(path))!==previous)throw Error('Saved Sukkiri collection changed; review again.');
-     storage.setItem(key(path),encoded);
+     // Web Storage replacement is atomic on quota refusal. No evictions
+     // of other paths, owners, legacy data or the writer journal.
+     try{storage.setItem(key(path),encoded);}catch(e){
+      if(e?.name==='QuotaExceededError')throw Error('Sukkiri cache storage quota reached. Last confirmed value retained; saved work was not cleared.');
+      throw e;
+     }
      if(storage.getItem(key(path))!==encoded)throw Error('Sukkiri collection was not durably stored.');
      last[path]=v;notes[path]='confirmed';
     });

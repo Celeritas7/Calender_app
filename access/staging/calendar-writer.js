@@ -6,7 +6,7 @@
  const hash=x=>typeof x==='string'&&/^[0-9a-f]{32}$/.test(x);
  const obj=x=>!!x&&typeof x==='object'&&!Array.isArray(x);
  const bytes=s=>new TextEncoder().encode(s).length;
- const rejectionCodes=['invalid_value','invalid_put','duplicate_cycle','not_live_item','legacy_reconciliation','invalid_operation'];
+ const rejectionCodes=['invalid_value','invalid_put','duplicate_cycle','not_live_item','legacy_reconciliation','invalid_operation','collection_capacity'];
  const exact=(v,keys)=>obj(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
  const timestamp=v=>typeof v==='string'&&Number.isFinite(Date.parse(v));
  function canonical(x,limit=32){
@@ -73,11 +73,13 @@
   return s;
  }
  function checkRejection(r,owner,p,base){
-  // Candidate 29's terminal response is exact; an ordinary SQLSTATE or
-  // incomplete receipt cannot authorize discarding a possibly sent intent.
+  // Candidates 29/35: a terminal response is exact; an ordinary SQLSTATE,
+  // local estimate or incomplete receipt cannot close a possibly sent intent.
   if(!exact(r,['protocol','owner','target','request_id','expected_revision','change','status','replayed','rejection_code','rejected_revision','current'])||
    !rejectionCodes.includes(r.rejection_code)||r.rejected_revision!==p.expectedRevision||
-   !exact(r.current,['protocol','owner','target','revision','record']))
+   !exact(r.current,['protocol','owner','target','revision','record'])||
+   // Candidate 35 does not impose cross-app capacity on digital cycles.
+   r.rejection_code==='collection_capacity'&&(!whole.includes(p.target.path)||p.target.key!==''||p.change.op!=='put'))
    throw Error('Calendar rejection evidence was not confirmed.');
   checkSnapshot(r.current,owner,p.target);
   const row=r.current.record;

@@ -254,3 +254,50 @@ Existing original Calendar tests and N5B/N5R-A/N5R-C browser/cache tests
 remain mandatory. Full combined real caller/backend acceptance remains
 Review 1R; N5R-F2 Sukkiri, N5R-G1/G2 remain separate. No production files,
 service worker, hosted SQL or activation changes.
+
+### R1R-CAP-C — Candidate 35 exact capacity and Calendar cache recovery
+
+Commonplace #208 (candidate 35) merged at
+`c28958dfed68c2e346f14e79ad52b08f5af7bf32`; Sukkiri #15 merged at
+`91d9e75ecfdc294f6b6b22bc6fc2c50948139c8f`, with all 58 native tests
+and its real Chromium fixture passing.
+
+Candidate 35 retains 1,024 retained rows and 2 MiB raw JSONB, and limits
+the snapshot array to 2,398,976 bytes with a 1,024-byte wrapper reserve.
+Calendar now recognizes exact `collection_capacity` evidence only for
+its cross-app practical scalar put paths (away, done, overrides, block,
+show, wm). Digital cycles are outside that server capacity gate: a
+capacity reason on a digital-cycle request is unconfirmed evidence.
+Do not equate SQLSTATE or a local estimate with a terminal rejection.
+The existing owner, target, UUID, exact payload, rejected revision,
+current snapshot and replay checks stay in force. Close only through
+explicit archival of the whole proof. Keep the saved view, reviewed
+bases, local fallback proposals/history and other pending requests
+unchanged. A fresh editor correction needs a new reviewed UUID.
+
+Both collection paths preserve the existing owner/path cache keys,
+version, 1,024-row bound and complete canonical 2,400,000 UTF-8 byte
+slot bound. Measure the complete slot before cloning/projecting a
+response. A server capacity error is a read hold, never deletion or
+writer rejection evidence. Explicitly disclose actual localStorage
+quota refusal; retain the complete prior snapshot, including all
+historical tombstones. No cache eviction, cleanup, truncation, or
+copy of the remote overlay into the local writer journal. The per-slot
+budget is not the browser-origin quota or a physical-device guarantee.
+
+Native tests cover exact scalar rejection, malformed digital-cycle
+capacity evidence, lost reply, recovery, atomic archive failure, fresh
+review, 1,024/1,025 rows and 2,400,000/2,400,001 UTF-8 slot bytes.
+The actual Calendar UI fixture exercises exact rejection through a
+practical-data control, offline reload, explicit archive, and an
+independent prepared edit during genuine Chromium localStorage
+exhaustion. A test-only disposable filler is the sole removed key;
+a complete updated snapshot (including a new historical tombstone)
+is confirmed after freeing that test key. All other tracked cache,
+legacy, fixture and journal bytes remain intact.
+
+The fixture RPC is synthetic; Commonplace real-backend repinning and
+combined qualification of the actual upgraded callers remains a
+separate bounded PR before N9. Physical-device storage/auth acceptance
+and hosted installation/enrollment/activation remain NO-GO.
+No production runtime cutover or hosted SQL is authorized here.
