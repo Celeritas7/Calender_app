@@ -135,3 +135,40 @@ test('N5R-C local cache byte bound and incomplete/inconsistently ordered snapsho
  const incomplete=collection('cycles','items',[one]);delete incomplete.records[0].record.updated_at;
  f.reply('cycles',incomplete);assert.deepEqual((await a.refresh('cycles')).cycles,[home]);assert.equal(f.store.getItem(key),before);
 });
+
+
+test('R1R-CAP-C 1024 retained home-cycle rows confirm; 1025 or exact server capacity refusal holds all original evidence',async()=>{
+ const f=fixture(),a=f.controller(),rows=Array.from({length:1023},(_,i)=>{
+  const id='sk_historic_'+String(i).padStart(4,'0');return row('cycles',id,{...home,id},i+1,true);
+ });
+ rows.push(row('cycles','sk_z_live',{...home,id:'sk_z_live'},1024));
+ const at=collection('cycles','items',rows);f.reply('cycles',at);
+ const confirmed=await a.refresh('cycles');assert.deepEqual(confirmed.cycles,[rows.at(-1).record.value]);assert.equal(confirmed.details.cycles.note,'confirmed');
+ const raw=f.store.getItem(a.key('cycles'));assert.deepEqual(JSON.parse(raw).collection,at);
+ const over=collection('cycles','items',[...rows,row('cycles','sk_zz_extra',{...home,id:'sk_zz_extra'},1025)]);
+ f.reply('cycles',over);assert.match((await a.refresh('cycles')).details.cycles.note,/held:.*retained-row capacity/);
+ assert.equal(f.store.getItem(a.key('cycles')),raw);
+ f.responses.set(A+':cycles',{data:null,error:{code:'22023',message:'calendar collection exceeds review limit'}});
+ const held=await a.refresh('cycles');assert.match(held.details.cycles.note,/held:.*reviewed server capacity/);
+ assert.deepEqual(held.cycles,confirmed.cycles);assert.equal(f.store.getItem(a.key('cycles')),raw);
+ assert.deepEqual(f.controller().current().cycles,confirmed.cycles);
+ f.responses.set(A+':cycles',{data:null,error:{code:'22023',message:'unrelated input error'}});
+ assert.match((await a.refresh('cycles')).details.cycles.note,/held:.*unavailable/);
+ assert.equal(f.store.getItem(a.key('cycles')),raw);
+});
+test('R1R-CAP-C exact full canonical UTF-8 cache-slot byte limit is inclusive; oversized history is never truncated',async()=>{
+ // Synthetic defensive boundary; the actual server also enforces row and
+ // snapshot-array byte limits before returning any collection.
+ const f=fixture(),a=f.controller(),bytes=s=>new TextEncoder().encode(s).length;
+ const slot=v=>C.canonical({version:1,owner:A,path:'cycles',collection:v});
+ const prefix='日本語';
+ const build=(name,seq)=>collection('cycles','items',[row('cycles','sk_home',{...home,name},seq)]);
+ const n=2400000-bytes(slot(build(prefix,1)));assert.ok(n>0);
+ const at=build(prefix+'x'.repeat(n),1);assert.equal(bytes(slot(at)),2400000);assert.ok(slot(at).length<2400000);
+ f.reply('cycles',at);const confirmed=await a.refresh('cycles');assert.equal(confirmed.details.cycles.note,'confirmed');
+ const raw=f.store.getItem(a.key('cycles'));assert.equal(raw,slot(at));
+ const over=build(prefix+'x'.repeat(n+1),2);assert.equal(bytes(slot(over)),2400001);
+ f.reply('cycles',over);const held=await a.refresh('cycles');
+ assert.match(held.details.cycles.note,/held:.*local cache limit/);assert.equal(f.store.getItem(a.key('cycles')),raw);
+ assert.deepEqual(held.cycles,confirmed.cycles);assert.deepEqual(f.controller().current().cycles,confirmed.cycles);
+});

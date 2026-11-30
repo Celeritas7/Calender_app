@@ -8,7 +8,7 @@
  const session=()=>{const id=sessionStorage.getItem(SESSION);return [A,B].includes(id)?{user:{id,is_anonymous:false},access_token:'synthetic:'+id}:null;};
  const store=()=>{const s=JSON.parse(localStorage.getItem(DB)||'{"seq":0,"rows":{},"receipts":{}}');s.rejections??={};return s;};
  const persist=s=>localStorage.setItem(DB,JSON.stringify(s));
- const callbacks=new Set();let offline=sessionStorage.getItem('n5r-c-offline')==='1',lost=false,malformed=false,delay=null,remoteDelay=null,writeError=null;
+ const callbacks=new Set();let offline=sessionStorage.getItem('n5r-c-offline')==='1',lost=false,malformed=false,delay=null,remoteDelay=null,writeError=null,rejectNext=null;
  const calls=[];
  const error=(code,message)=>({data:null,error:{code,message}});
  const ok=data=>({data:clone(data),error:null});
@@ -68,9 +68,9 @@
   else{
    // Synthetic reproduction of the bounded candidate-29 cases exercised
    // here; the actual SQL validation/security suite lives in Commonplace.
-   let reason=null;
-   if(c.op==='remove'&&(!current.record||current.record.deleted_at!==null))reason='not_live_item';
-   if(c.op==='put'&&t.path==='cycles'&&(!Number.isSafeInteger(c.value?.every)||c.value.every<1))reason='invalid_value';
+   let reason=rejectNext;rejectNext=null;
+   if(!reason&&c.op==='remove'&&(!current.record||current.record.deleted_at!==null))reason='not_live_item';
+   if(!reason&&c.op==='put'&&t.path==='cycles'&&(!Number.isSafeInteger(c.value?.every)||c.value.every<1))reason='invalid_value';
    if(reason){
     s.rejections[owner+':'+id]={envelope:clone(envelope),reason};persist(s);
     result={...envelope,status:'rejected',replayed:false,rejection_code:reason,rejected_revision:rev,current};
@@ -104,7 +104,7 @@
  }
  window.CalN5BFixture={
   A,B,signIn:changeOwner,signOut:()=>changeOwner(null),calls:()=>clone(calls),server:()=>clone(store()),
-  offline:v=>{offline=!!v;if(offline)sessionStorage.setItem('n5r-c-offline','1');else sessionStorage.removeItem('n5r-c-offline');},loseNextReply:()=>{lost=true;},malformNextReply:()=>{malformed=true;},failNextWrite:code=>{writeError=code;},
+  offline:v=>{offline=!!v;if(offline)sessionStorage.setItem('n5r-c-offline','1');else sessionStorage.removeItem('n5r-c-offline');},loseNextReply:()=>{lost=true;},malformNextReply:()=>{malformed=true;},failNextWrite:code=>{writeError=code;},rejectNextWrite:code=>{rejectNext=code;},
   holdNextWrite(){let release,started;const promise=new Promise(r=>release=r),begun=new Promise(r=>started=r);delay={promise,started};return {begun,release};},
   holdNextRemote(path='cycles'){let release,started;const promise=new Promise(r=>release=r),begun=new Promise(r=>started=r);remoteDelay={path,promise,started};return {begun,release};},
   legacy(owner,t,c){const s=store();const out=mutate(s,owner,t,c);persist(s);return out;},
