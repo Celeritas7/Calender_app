@@ -12,7 +12,7 @@ const pins={
  'js/akatsuki-client.js':'cdda0bbcc93872031dc02de43069e7c0d8815b6c',
  'js/sukkiri-trash.js':'9ced61834628fba57013161a945e1d53d78b76af',
  'css/styles.css':'820dd86b6556963a972b731c6121aeb958442df6',
- 'sw.js':'e57f67645a3a4f3f2047bff88dc2805368e8949d'
+ 'sw.js':'ba6898ffa494108562346afef7d49ba5d6a79f2a'
 };
 const sources={};
 function replaceOnce(s,from,to,label){
